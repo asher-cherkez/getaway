@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>לטיול יצאנו</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0f766e">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;700;800&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: one-column phone app, sticky top bar, cards for days and activities, sea-teal accent on cool paper. */
+:root{
+  --bg:#eef2f4; --surface:#ffffff; --ink:#13242c; --muted:#5b6f79; --line:#d6dfe3;
+  --accent:#0b7a86; --accent-ink:#ffffff; --accent-soft:#d9eef0; --danger:#b4331f; --ok:#1f7a45; --warn:#a4600a;
+  --font:'Heebo',system-ui,-apple-system,'Segoe UI',Arial,sans-serif;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --bg:#0e171b; --surface:#16242a; --ink:#e6eef1; --muted:#93a8b1; --line:#27393f;
+    --accent:#3fb7c4; --accent-ink:#06191c; --accent-soft:#17383d; --danger:#ff8b78; --ok:#6fd49a; --warn:#f0b35c;
+    color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#0e171b; --surface:#16242a; --ink:#e6eef1; --muted:#93a8b1; --line:#27393f;
+  --accent:#3fb7c4; --accent-ink:#06191c; --accent-soft:#17383d; --danger:#ff8b78; --ok:#6fd49a; --warn:#f0b35c;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+html{font-size:17px}
+body{background:var(--bg);color:var(--ink);font-family:var(--font);line-height:1.5;-webkit-text-size-adjust:100%}
+button,input,select,textarea{font:inherit;color:inherit}
+a{color:var(--accent)}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+
+.bar{position:sticky;top:0;z-index:5;background:var(--surface);border-bottom:1px solid var(--line);
+  padding:calc(env(safe-area-inset-top) + .5rem) 1rem .5rem;display:flex;align-items:center;gap:.5rem}
+.bar h1{flex:1;margin:0;font-size:1.1rem;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.icon-btn{border:0;background:transparent;min-width:44px;min-height:44px;border-radius:12px;cursor:pointer;display:grid;place-items:center;color:var(--ink)}
+.icon-btn:hover{background:var(--accent-soft)}
+.wrap{max-width:760px;margin:0 auto;padding:1rem 1rem calc(6rem + env(safe-area-inset-bottom))}
+.stack{display:flex;flex-direction:column;gap:.75rem}
+
+.card{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:1rem}
+.card.tap{cursor:pointer;text-align:start;width:100%;display:block}
+.card.tap:hover{border-color:var(--accent)}
+.row{display:flex;align-items:center;gap:.75rem}
+.grow{flex:1;min-width:0}
+.title{font-weight:700;font-size:1.05rem;margin:0}
+.sub{color:var(--muted);font-size:.88rem}
+.pill{display:inline-block;font-size:.75rem;font-weight:700;padding:.1rem .6rem;border-radius:99px;background:var(--accent-soft);color:var(--accent)}
+.pill.booked{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
+.pill.done{background:var(--line);color:var(--muted)}
+.pill.warn{background:color-mix(in srgb,var(--warn) 20%,transparent);color:var(--warn)}
+.time{font-variant-numeric:tabular-nums;font-weight:800;color:var(--accent);min-width:3.2rem}
+
+.btn{border:1px solid var(--line);background:var(--surface);border-radius:12px;min-height:44px;padding:.5rem 1rem;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:.4rem;text-decoration:none;color:var(--ink)}
+.btn:hover{border-color:var(--accent)}
+.btn.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.btn.danger{color:var(--danger)}
+.btn.block{width:100%}
+.btns{display:flex;flex-wrap:wrap;gap:.5rem}
+.fab{position:fixed;inset-inline-start:1rem;bottom:calc(1rem + env(safe-area-inset-bottom));z-index:6;box-shadow:0 6px 18px rgba(0,0,0,.25);border-radius:99px;min-height:52px;padding-inline:1.4rem}
+
+h2.sec{font-size:.85rem;color:var(--muted);font-weight:700;margin:1.2rem 0 .5rem;letter-spacing:.02em}
+.field{display:flex;flex-direction:column;gap:.25rem;margin-bottom:.8rem}
+.field label{font-size:.85rem;font-weight:700;color:var(--muted)}
+.field input,.field select,.field textarea{width:100%;border:1px solid var(--line);background:var(--bg);border-radius:12px;padding:.6rem .75rem;min-height:44px}
+.field textarea{resize:vertical;min-height:5rem}
+.field-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 .75rem}
+
+.kv{display:flex;flex-direction:column;gap:.15rem;padding:.6rem 0;border-bottom:1px solid var(--line)}
+.kv:last-child{border-bottom:0}
+.kv b{font-size:.8rem;color:var(--muted)}
+.kv span{white-space:pre-wrap;overflow-wrap:anywhere}
+
+.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:16px;background:var(--surface)}
+table{border-collapse:collapse;width:100%;min-width:420px;font-size:.9rem}
+th,td{padding:.6rem .7rem;text-align:start;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:.78rem;color:var(--muted);background:var(--bg)}
+tr.tap{cursor:pointer}
+tr.tap:hover td{background:var(--accent-soft)}
+tr:last-child td{border-bottom:0}
+table.sum{min-width:0;table-layout:fixed}
+table.sum col.c-n{width:2.6rem}
+table.sum col.c-d{width:6.2rem}
+table.sum td{border-bottom:0}
+table.sum tbody{border-bottom:1px solid var(--line)}
+table.sum tbody:last-child{border-bottom:0}
+table.sum tbody.tap{cursor:pointer}
+table.sum tbody.tap:hover td{background:var(--accent-soft)}
+table.sum tr.r1 td{padding-bottom:.15rem}
+table.sum tr.r2 td{padding-top:.1rem;padding-bottom:.7rem;color:var(--muted);overflow-wrap:anywhere}
+table.sum tr.r2 td b{color:var(--ink)}
+.clamp{white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.clamp.open{display:block;-webkit-line-clamp:unset;overflow:visible}
+.more{border:0;background:transparent;color:var(--accent);font-weight:700;padding:.35rem 0 0;min-height:44px;cursor:pointer;display:none}
+td.num{font-weight:800;color:var(--accent);font-variant-numeric:tabular-nums}
+
+.empty{text-align:center;color:var(--muted);padding:2.5rem 1rem}
+.empty p{margin:.3rem 0 1rem}
+
+.overlay{position:fixed;inset:0;background:rgba(5,12,15,.55);z-index:20;display:grid;place-items:end center}
+.sheet{background:var(--surface);width:100%;max-width:520px;border-radius:20px 20px 0 0;padding:1.2rem 1rem calc(1.2rem + env(safe-area-inset-bottom))}
+.sheet h3{margin:0 0 .6rem}
+textarea.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.75rem;min-height:9rem}
+.seg{display:flex;gap:.4rem;flex-wrap:wrap}
+.seg .btn[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+@media (prefers-reduced-motion:no-preference){.card.tap{transition:border-color .15s}}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="modal"></div>
+
+<script>
+/* ---------- Config ---------- */
+var STORE_KEY = 'getaway.v1';
+var STATUS = { planned: 'מתוכנן', booked: 'הוזמן', done: 'בוצע' };
+var PAY = ['', 'שולם', 'שולם חלקית', 'לתשלום בהגעה', 'לא שולם'];
+var MODES = { abroad: 'חו"ל / רב-יומי', domestic: 'טיול יומי בארץ' };
+
+/* type: label, abroadOnly, extra fields [key, label, kind] */
+var TYPES = {
+  attraction: { l: 'אטרקציה / פעילות מוזמנת', f: [['provider','ספק'],['contact','איש קשר'],['meetPoint','נקודת מפגש'],['bring','מה להביא','area']] },
+  hike:       { l: 'טיול רגלי / מסלול', f: [['startPoint','נקודת התחלה'],['endPoint','נקודת סיום'],['duration','משך'],['difficulty','קושי'],['gear','ציוד','area'],['poi','נקודות עניין בדרך','area'],['recording','לינק להקלטת מסלול']] },
+  meal:       { l: 'ארוחה / מסעדה', f: [['phone','טלפון']] },
+  transport:  { l: 'הסעה / תחבורה', f: [['from','מוצא'],['to','יעד'],['provider','ספק'],['pickup','שעת איסוף','time'],['contact','איש קשר']] },
+  lodging:    { l: 'לינה', abroad: true, f: [['phone','טלפון'],['checkin','צ\'ק אין','time'],['checkout','צ\'ק אאוט','time'],['breakfast','ארוחת בוקר']] },
+  flight:     { l: 'טיסה', abroad: true, f: [['airline','חברה'],['flightNo','מספר טיסה'],['terminal','טרמינל'],['seats','מושבים'],['meal','ארוחה'],['baggage','כבודה']] },
+  car:        { l: 'שכירות רכב', abroad: true, f: [['carType','סוג רכב'],['pickup','איסוף (תאריך, מקום, שעות)','area'],['dropoff','החזרה (תאריך, מקום, שעות)','area'],['insurance','ביטוח'],['licenses','רישיונות נדרשים'],['drivers','נהגים']] },
+  other:      { l: 'כללי / אחר', f: [] }
+};
+
+/* ---------- State ---------- */
+var S = { trips: [], theme: 'auto', font: 1 };
+var V = { s: 'home' };
+var mem = null;
+
+function load() {
+  var raw = null;
+  try { raw = localStorage.getItem(STORE_KEY); } catch (e) { raw = mem; }
+  if (raw) { try { var d = JSON.parse(raw); if (d && d.trips) S = d; } catch (e) {} }
+}
+function save() {
+  var raw = JSON.stringify(S);
+  try { localStorage.setItem(STORE_KEY, raw); } catch (e) { mem = raw; }
+}
+function uid() { return Math.random().toString(36).slice(2, 10); }
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+
+function trip(id) { return S.trips.filter(function (t) { return t.id === id; })[0]; }
+function day(t, id) { return t.days.filter(function (d) { return d.id === id; })[0]; }
+function act(d, id) { return d.acts.filter(function (a) { return a.id === id; })[0]; }
+function sortDays(t) { t.days.sort(function (a, b) { return (a.date || '').localeCompare(b.date || ''); }); }
+function sortActs(d) { d.acts.sort(function (a, b) { return (a.start || '99:99').localeCompare(b.start || '99:99'); }); }
+
+/* ---------- Format helpers ---------- */
+function fmtDate(s) { if (!s) return ''; var p = s.split('-'); return p[2] + '/' + p[1] + '/' + p[0].slice(2); }
+function fmtShort(s) { if (!s) return ''; var p = s.split('-'); return p[2] + '/' + p[1]; }
+function weekday(s) { if (!s) return ''; try { return new Date(s + 'T12:00:00').toLocaleDateString('he-IL', { weekday: 'long' }); } catch (e) { return ''; } }
+function addDays(s, n) { var d = new Date(s + 'T12:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); }
+function today() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function mapsUrl(q) { return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(q); }
+function wazeUrl(q) { return 'https://waze.com/ul?q=' + encodeURIComponent(q) + '&navigate=yes'; }
+function typesFor(t) { return Object.keys(TYPES).filter(function (k) { return t.mode !== 'domestic' || !TYPES[k].abroad; }); }
+
+/* ---------- Theme ---------- */
+function applySettings() {
+  var r = document.documentElement;
+  if (S.theme === 'auto') r.removeAttribute('data-theme'); else r.setAttribute('data-theme', S.theme);
+  r.style.fontSize = ['15px', '17px', '19.5px'][S.font] || '17px';
+}
+
+/* ---------- Generic form rendering ---------- */
+function fieldHtml(def, val) {
+  var k = def[0], label = def[1], kind = def[2] || 'text', v = val == null ? '' : val, id = 'f-' + k, h = '';
+  if (kind === 'area') h = '<textarea id="' + id + '" data-k="' + k + '">' + esc(v) + '</textarea>';
+  else if (kind === 'select') {
+    h = '<select id="' + id + '" data-k="' + k + '">' + def[3].map(function (o) {
+      var ov = Array.isArray(o) ? o[0] : o, ol = Array.isArray(o) ? o[1] : o;
+      return '<option value="' + esc(ov) + '"' + (ov === v ? ' selected' : '') + '>' + esc(ol || '—') + '</option>';
+    }).join('') + '</select>';
+  } else h = '<input id="' + id + '" data-k="' + k + '" type="' + (kind === 'time' || kind === 'date' ? kind : 'text') + '" value="' + esc(v) + '">';
+  return '<div class="field"><label for="' + id + '">' + esc(label) + '</label>' + h + '</div>';
+}
+function collect() {
+  var o = {};
+  document.querySelectorAll('#app [data-k]').forEach(function (el) { o[el.dataset.k] = el.value; });
+  return o;
+}
+
+/* ---------- Screens ---------- */
+function bar(title, back, extra) {
+  return '<header class="bar">' +
+    (back ? '<button class="icon-btn" data-act="back" aria-label="חזרה">' + chevron() + '</button>' : '') +
+    '<h1>' + esc(title) + '</h1>' + (extra || '') +
+    '<button class="icon-btn" data-act="settings" aria-label="הגדרות">' + gear() + '</button></header>';
+}
+function chevron() { return '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>'; }
+function gear() { return '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>'; }
+function plus() { return '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>'; }
+function kv(label, val) { return val ? '<div class="kv"><b>' + esc(label) + '</b><span>' + esc(val) + '</span></div>' : ''; }
+function linkKv(label, url) {
+  if (!url) return '';
+  var href = /^https?:\/\//i.test(url) ? url : 'https://' + url;
+  return '<div class="kv"><b>' + esc(label) + '</b><span><a href="' + esc(href) + '" target="_blank" rel="noopener">' + esc(url) + '</a></span></div>';
+}
+
+/* Home */
+function renderHome() {
+  var h = bar('לטיול יצאנו', false) + '<main class="wrap">';
+  if (!S.trips.length) {
+    h += '<div class="empty"><p><b>עדיין אין טיולים</b></p><p>פותחים טיול, מוסיפים יום ופעילויות.</p><button class="btn primary" data-act="new-trip">' + plus() + ' טיול חדש</button></div>';
+  } else {
+    h += '<div class="stack">' + S.trips.map(function (t) {
+      return '<button class="card tap" data-act="open-trip" data-id="' + t.id + '"><div class="row"><div class="grow"><p class="title">' + esc(t.name || 'טיול ללא שם') + '</p>' +
+        '<div class="sub">' + (t.start ? fmtDate(t.start) + (t.end ? ' – ' + fmtDate(t.end) : '') + ' · ' : '') + t.days.length + ' ימים</div></div>' +
+        '<span class="pill">' + esc(MODES[t.mode]) + '</span></div></button>';
+    }).join('') + '</div><button class="btn primary fab" data-act="new-trip">' + plus() + ' טיול חדש</button>';
+  }
+  return h + '</main>';
+}
+
+/* Trip form */
+var TRIP_FIELDS = [
+  ['name', 'שם הטיול'],
+  ['mode', 'סוג טיול', 'select', [['abroad', MODES.abroad], ['domestic', MODES.domestic]]],
+  ['start', 'תאריך התחלה', 'date'], ['end', 'תאריך סיום', 'date'],
+  ['desc', 'תיאור', 'area'], ['prompt', 'פרומפט הנחיות (ל-AI בהמשך)', 'area'], ['notes', 'הערות והארות כלליות', 'area']
+];
+function renderTripForm() {
+  var d = V.draft;
+  var h = bar(V.isNew ? 'טיול חדש' : 'עריכת טיול', true) + '<main class="wrap"><div id="form">';
+  h += fieldHtml(TRIP_FIELDS[0], d.name) + fieldHtml(TRIP_FIELDS[1], d.mode);
+  h += '<div class="field-grid">' + fieldHtml(TRIP_FIELDS[2], d.start) + fieldHtml(TRIP_FIELDS[3], d.end) + '</div>';
+  h += fieldHtml(TRIP_FIELDS[4], d.desc) + fieldHtml(TRIP_FIELDS[5], d.prompt) + fieldHtml(TRIP_FIELDS[6], d.notes);
+  h += '</div><div class="btns"><button class="btn primary grow" data-act="save-trip">שמירה</button><button class="btn" data-act="back">ביטול</button></div>';
+  if (!V.isNew) h += '<h2 class="sec">אזור מסוכן</h2><button class="btn danger" data-act="del-trip">מחיקת הטיול</button>';
+  return h + '</main>';
+}
+
+/* Trip */
+function renderTrip() {
+  var t = trip(V.tripId);
+  var ab = t.mode !== 'domestic';
+  var h = bar(t.name || 'טיול', true, '<button class="icon-btn" data-act="edit-trip" aria-label="עריכת טיול">' + pencil() + '</button>') + '<main class="wrap">';
+  h += '<div class="card"><div class="row"><div class="grow"><div class="sub">' + (t.start ? fmtDate(t.start) + (t.end ? ' – ' + fmtDate(t.end) : '') : 'ללא תאריכים') + '</div></div><span class="pill">' + esc(MODES[t.mode]) + '</span></div>' +
+    (t.desc ? '<p style="margin:.6rem 0 0;white-space:pre-wrap">' + esc(t.desc) + '</p>' : '') + '</div>';
+  if (t.notes) h += '<h2 class="sec">הערות והארות כלליות</h2><div class="card"><div class="clamp' + (V.notesOpen ? ' open' : '') + '">' + esc(t.notes) + '</div><button class="more" data-act="toggle-notes">' + (V.notesOpen ? 'Less ..' : 'more...') + '</button></div>';
+  h += '<h2 class="sec">תקציר הטיול</h2>';
+  if (!t.days.length) {
+    h += '<div class="empty"><p>אין ימים בטיול</p></div>';
+  } else {
+    h += '<div class="table-wrap"><table class="sum"><colgroup><col class="c-n"><col class="c-d"><col></colgroup><thead><tr><th>#</th><th>תאריך</th>' + (ab ? '<th>לינה</th>' : '<th></th>') + '</tr></thead>' +
+      t.days.map(function (d, i) {
+        var acts = d.acts.map(function (a) { return a.name; }).filter(Boolean).join(' · ');
+        return '<tbody class="tap" data-act="open-day" data-id="' + d.id + '"><tr class="r1"><td class="num">' + (i + 1) + '</td><td>' + fmtShort(d.date) + '<div class="sub">' + esc(weekday(d.date)) + '</div></td>' +
+          '<td>' + (ab ? esc(d.lodging || '') : (d.title ? '<b>' + esc(d.title) + '</b>' : '')) + '</td></tr>' +
+          '<tr class="r2"><td colspan="3">' + (ab && d.title ? '<b>' + esc(d.title) + '</b><br>' : '') + (acts ? esc(acts) : '<span class="sub">אין פעילויות</span>') + '</td></tr></tbody>';
+      }).join('') + '</table></div>';
+  }
+  h += '<button class="btn primary fab" data-act="new-day">' + plus() + ' יום חדש</button></main>';
+  return h;
+}
+function pencil() { return '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>'; }
+
+/* Day form */
+function renderDayForm() {
+  var t = trip(V.tripId), d = V.draft, ab = t.mode !== 'domestic';
+  var h = bar(V.isNew ? 'יום חדש' : 'עריכת יום', true) + '<main class="wrap"><div id="form">';
+  h += fieldHtml(['date', 'תאריך', 'date'], d.date) + fieldHtml(['title', 'כותרת / מקום היום'], d.title);
+  if (ab) h += fieldHtml(['lodging', 'לינה ללילה'], d.lodging);
+  h += fieldHtml(['summary', 'תיאור כללי ולו"ז מקוצר', 'area'], d.summary) +
+    fieldHtml(['important', 'חשוב לדעת היום', 'area'], d.important) +
+    fieldHtml(['tomorrow', 'מטלות והכנות למחר', 'area'], d.tomorrow) +
+    fieldHtml(['blog', 'בלוג / הערות', 'area'], d.blog);
+  h += '</div><div class="btns"><button class="btn primary grow" data-act="save-day">שמירה</button><button class="btn" data-act="back">ביטול</button></div>';
+  if (!V.isNew) h += '<h2 class="sec">אזור מסוכן</h2><button class="btn danger" data-act="del-day">מחיקת היום</button>';
+  return h + '</main>';
+}
+
+/* Day */
+function renderDay() {
+  var t = trip(V.tripId), d = day(t, V.dayId), n = t.days.indexOf(d) + 1;
+  sortActs(d);
+  var h = bar('יום ' + n + ' · ' + fmtShort(d.date), true, '<button class="icon-btn" data-act="edit-day" aria-label="עריכת יום">' + pencil() + '</button>') + '<main class="wrap">';
+  var info = kv('יום בשבוע', weekday(d.date)) + kv('כותרת', d.title) + kv('לינה ללילה', d.lodging) + kv('תיאור ולו"ז', d.summary) + kv('חשוב לדעת היום', d.important) + kv('הכנות למחר', d.tomorrow) + kv('בלוג', d.blog);
+  h += '<div class="card" style="padding:.4rem 1rem">' + info + '</div>';
+  h += '<h2 class="sec">פעילויות</h2>';
+  if (!d.acts.length) h += '<div class="empty"><p>אין פעילויות ביום הזה</p></div>';
+  else h += '<div class="stack">' + d.acts.map(function (a) {
+    return '<button class="card tap" data-act="open-act" data-id="' + a.id + '"><div class="row"><div class="time">' + esc(a.start || '--:--') + '</div><div class="grow"><p class="title">' + esc(a.name || 'פעילות ללא שם') + '</p>' +
+      '<div class="sub">' + esc((TYPES[a.type] || TYPES.other).l) + (a.location ? ' · ' + esc(a.location) : '') + '</div></div>' +
+      '<span class="pill ' + (a.status === 'booked' ? 'booked' : a.status === 'done' ? 'done' : '') + '">' + STATUS[a.status || 'planned'] + '</span></div></button>';
+  }).join('') + '</div>';
+  h += '<button class="btn primary fab" data-act="new-act">' + plus() + ' פעילות חדשה</button></main>';
+  return h;
+}
+
+/* Activity form */
+function renderActForm() {
+  var t = trip(V.tripId), a = V.draft, def = TYPES[a.type] || TYPES.other;
+  var typeOpts = typesFor(t).map(function (k) { return [k, TYPES[k].l]; });
+  var h = bar(V.isNew ? 'פעילות חדשה' : 'עריכת פעילות', true) + '<main class="wrap"><div id="form">';
+  h += fieldHtml(['name', 'שם הפעילות'], a.name) + fieldHtml(['type', 'סוג פעילות', 'select', typeOpts], a.type);
+  h += '<div class="field-grid">' + fieldHtml(['start', 'שעת התחלה', 'time'], a.start) + fieldHtml(['end', 'שעת סיום', 'time'], a.end) + '</div>';
+  h += fieldHtml(['location', 'מיקום / כתובת'], a.location) + fieldHtml(['status', 'סטטוס', 'select', [['planned', STATUS.planned], ['booked', STATUS.booked], ['done', STATUS.done]]], a.status);
+  if (def.f.length) h += '<h2 class="sec">' + esc(def.l) + '</h2>' + def.f.map(function (f) { return fieldHtml(f, a[f[0]]); }).join('');
+  h += '<h2 class="sec">פרטים</h2>' +
+    fieldHtml(['travel', 'מרחק וזמן נסיעה מהפעילות הקודמת'], a.travel) +
+    fieldHtml(['info', 'מידע ושעות פתיחה', 'area'], a.info) + fieldHtml(['directions', 'הוראות הגעה', 'area'], a.directions) +
+    fieldHtml(['todo', 'מטלות', 'area'], a.todo) + fieldHtml(['details', 'פירוט מלא', 'area'], a.details) +
+    fieldHtml(['alt', 'אפשרויות חלופיות', 'area'], a.alt) + fieldHtml(['link', 'לינק לאתר'], a.link);
+  h += '<h2 class="sec">הזמנה ועלות</h2>' +
+    fieldHtml(['cost', 'עלות (למשל: 50 ש"ח לאדם)'], a.cost) + fieldHtml(['booking', 'מספר הזמנה'], a.booking) + fieldHtml(['secret', 'קוד סודי'], a.secret) +
+    fieldHtml(['pay', 'סטטוס תשלום', 'select', PAY], a.pay) + fieldHtml(['cancel', 'תנאי ביטול', 'area'], a.cancel) +
+    fieldHtml(['blogA', 'בלוג / הערות', 'area'], a.blogA);
+  h += '</div><div class="btns"><button class="btn primary grow" data-act="save-act">שמירה</button><button class="btn" data-act="back">ביטול</button></div>';
+  return h + '</main>';
+}
+
+/* Activity */
+function renderAct() {
+  var t = trip(V.tripId), d = day(t, V.dayId), a = act(d, V.actId), def = TYPES[a.type] || TYPES.other;
+  var h = bar(a.name || 'פעילות', true, '<button class="icon-btn" data-act="edit-act" aria-label="עריכת פעילות">' + pencil() + '</button>') + '<main class="wrap">';
+  h += '<div class="card"><div class="row"><div class="grow"><p class="title">' + esc(a.name || 'פעילות ללא שם') + '</p><div class="sub">' + esc(def.l) + (a.start ? ' · ' + esc(a.start) + (a.end ? '–' + esc(a.end) : '') : '') + '</div></div>' +
+    '<span class="pill ' + (a.status === 'booked' ? 'booked' : a.status === 'done' ? 'done' : '') + '">' + STATUS[a.status || 'planned'] + '</span></div>';
+  if (a.location) h += '<p style="margin:.6rem 0">' + esc(a.location) + '</p><div class="btns"><a class="btn" href="' + esc(mapsUrl(a.location)) + '" target="_blank" rel="noopener">Google Maps</a><a class="btn" href="' + esc(wazeUrl(a.location)) + '" target="_blank" rel="noopener">Waze</a></div>';
+  h += '</div>';
+  var typed = def.f.map(function (f) { return f[0] === 'recording' ? linkKv(f[1], a[f[0]]) : kv(f[1], a[f[0]]); }).join('');
+  var rest = kv('מרחק וזמן נסיעה', a.travel) + kv('מידע ושעות פתיחה', a.info) + kv('הוראות הגעה', a.directions) + kv('מטלות', a.todo) + kv('פירוט מלא', a.details) + kv('אפשרויות חלופיות', a.alt) + linkKv('לינק', a.link);
+  var book = kv('עלות', a.cost) + kv('מספר הזמנה', a.booking) + kv('קוד סודי', a.secret) + kv('סטטוס תשלום', a.pay) + kv('תנאי ביטול', a.cancel) + kv('בלוג', a.blogA);
+  if (typed) h += '<h2 class="sec">' + esc(def.l) + '</h2><div class="card" style="padding:.4rem 1rem">' + typed + '</div>';
+  if (rest) h += '<h2 class="sec">פרטים</h2><div class="card" style="padding:.4rem 1rem">' + rest + '</div>';
+  if (book) h += '<h2 class="sec">הזמנה ועלות</h2><div class="card" style="padding:.4rem 1rem">' + book + '</div>';
+  if (!typed && !rest && !book) h += '<div class="empty"><p>עוד לא הוזנו פרטים. לחץ על העיפרון כדי להוסיף.</p></div>';
+  h += '<h2 class="sec">ניהול</h2><div class="btns"><button class="btn" data-act="dup-act">שכפול</button><button class="btn" data-act="move-act">הזזה ליום / שעה אחרים</button><button class="btn danger" data-act="del-act">מחיקה</button></div>';
+  return h + '</main>';
+}
+
+/* Settings */
+function renderSettings() {
+  var h = bar('הגדרות', true) + '<main class="wrap">';
+  h += '<h2 class="sec">מראה</h2><div class="card"><div class="field"><label>ערכת צבעים</label><div class="seg">' +
+    [['auto', 'לפי המכשיר'], ['light', 'בהיר'], ['dark', 'כהה']].map(function (o) { return '<button class="btn" data-act="set-theme" data-v="' + o[0] + '" aria-pressed="' + (S.theme === o[0]) + '">' + o[1] + '</button>'; }).join('') +
+    '</div></div><div class="field" style="margin:0"><label>גודל פונט</label><div class="seg">' +
+    [[0, 'קטן'], [1, 'רגיל'], [2, 'גדול']].map(function (o) { return '<button class="btn" data-act="set-font" data-v="' + o[0] + '" aria-pressed="' + (S.font === o[0]) + '">' + o[1] + '</button>'; }).join('') +
+    '</div></div></div>';
+  h += '<h2 class="sec">הוספת טיול</h2><div class="card"><p class="sub" style="margin-top:0">מוסיף טיול מטקסט (או מקובץ .json) לצד הטיולים הקיימים, בלי למחוק אותם.</p>' +
+    '<div class="field"><label for="add-file">טעינה מקובץ (במחשב)</label><input id="add-file" type="file"></div>' +
+    '<div class="field"><label for="add-text">או הדבקת טקסט הטיול</label><textarea id="add-text" class="mono" data-nobind="1"></textarea></div>' +
+    '<div class="btns"><button class="btn primary" data-act="add-trip-text">הוספת טיול מהטקסט</button></div><p class="sub" id="add-msg" role="status"></p></div>';
+  h += '<h2 class="sec">גיבוי</h2><div class="card"><p class="sub" style="margin-top:0">הנתונים נשמרים בדפדפן הזה בלבד. כדי לגבות או להעביר למכשיר אחר, העתק את הטקסט ושמור אותו, או הדבק גיבוי ולחץ ייבוא.</p>' +
+    '<div class="field"><label for="backup">נתוני הגיבוי</label><textarea id="backup" class="mono" data-nobind="1">' + esc(JSON.stringify(S)) + '</textarea></div>' +
+    '<div class="btns"><button class="btn" data-act="copy-backup">העתקה</button><button class="btn danger" data-act="import-backup">ייבוא מהטקסט (מחליף הכל)</button></div><p class="sub" id="backup-msg" role="status"></p></div>';
+  return h + '</main>';
+}
+
+/* ---------- Modal ---------- */
+function showModal(html) { document.getElementById('modal').innerHTML = '<div class="overlay" data-act="close-modal"><div class="sheet" data-stop="1">' + html + '</div></div>'; }
+function closeModal() { document.getElementById('modal').innerHTML = ''; }
+var pendingOk = null;
+function confirmBox(text, ok) {
+  pendingOk = ok;
+  showModal('<h3>לאשר?</h3><p>' + esc(text) + '</p><div class="btns"><button class="btn danger grow" data-act="confirm-ok">כן, למחוק</button><button class="btn grow" data-act="close-modal-btn">ביטול</button></div>');
+}
+
+/* ---------- Render ---------- */
+var stack = [];
+function render() {
+  var fn = { home: renderHome, trip: renderTrip, tripForm: renderTripForm, day: renderDay, dayForm: renderDayForm, act: renderAct, actForm: renderActForm, settings: renderSettings }[V.s];
+  document.getElementById('app').innerHTML = fn();
+  document.querySelectorAll('.clamp').forEach(function (c) {
+    var b = c.parentNode.querySelector('.more');
+    if (b && (V.notesOpen || c.scrollHeight > c.clientHeight + 1)) b.style.display = 'inline-block';
+  });
+}
+function go(v, keepScroll) { stack.push(V); V = v; render(); if (!keepScroll) window.scrollTo(0, 0); }
+function replaceTop(v) { V = v; render(); }
+function back() { V = stack.pop() || { s: 'home' }; sanitize(); render(); window.scrollTo(0, 0); }
+function sanitize() {
+  /* if the view points to something deleted, climb up */
+  var t = V.tripId ? trip(V.tripId) : null;
+  if (V.tripId && !t) { V = { s: 'home' }; return; }
+  if (V.dayId && !day(t, V.dayId)) { V = { s: 'trip', tripId: V.tripId }; return; }
+  if (V.actId && V.s === 'act' && !act(day(t, V.dayId), V.actId)) { V = { s: 'day', tripId: V.tripId, dayId: V.dayId }; }
+}
+
+/* ---------- Actions ---------- */
+var A = {
+  'back': back,
+  'settings': function () { go({ s: 'settings' }); },
+  'new-trip': function () { go({ s: 'tripForm', isNew: true, draft: { name: '', mode: 'abroad', start: '', end: '', desc: '', prompt: '', notes: '' } }); },
+  'open-trip': function (el) { go({ s: 'trip', tripId: el.dataset.id }); },
+  'edit-trip': function () { var t = trip(V.tripId); go({ s: 'tripForm', tripId: t.id, draft: { name: t.name, mode: t.mode, start: t.start, end: t.end, desc: t.desc, prompt: t.prompt, notes: t.notes } }); },
+  'save-trip': function () {
+    var d = collect(), t;
+    if (V.isNew) {
+      t = { id: uid(), days: [] }; S.trips.unshift(t);
+      Object.assign(t, d);
+      if (t.mode === 'domestic') { t.days.push({ id: uid(), date: t.start || today(), title: '', lodging: '', summary: '', important: '', tomorrow: '', blog: '', acts: [] }); }
+      save(); stack.pop(); V = { s: 'trip', tripId: t.id }; stack.push({ s: 'home' }); render();
+    } else {
+      t = trip(V.tripId); Object.assign(t, d); save(); back();
+    }
+    window.scrollTo(0, 0);
+  },
+  'del-trip': function () { var id = V.tripId; confirmBox('למחוק את הטיול ואת כל הימים והפעילויות שבו?', function () { S.trips = S.trips.filter(function (t) { return t.id !== id; }); save(); stack = []; V = { s: 'home' }; render(); }); },
+
+  'new-day': function () {
+    var t = trip(V.tripId), date = t.days.length ? addDays(t.days[t.days.length - 1].date || today(), 1) : (t.start || today());
+    go({ s: 'dayForm', tripId: t.id, isNew: true, draft: { date: date, title: '', lodging: '', summary: '', important: '', tomorrow: '', blog: '' } });
+  },
+  'open-day': function (el) { go({ s: 'day', tripId: V.tripId, dayId: el.dataset.id }); },
+  'edit-day': function () { var d = day(trip(V.tripId), V.dayId); go({ s: 'dayForm', tripId: V.tripId, dayId: d.id, draft: { date: d.date, title: d.title, lodging: d.lodging, summary: d.summary, important: d.important, tomorrow: d.tomorrow, blog: d.blog } }); },
+  'save-day': function () {
+    var t = trip(V.tripId), vals = collect(), d;
+    if (V.isNew) { d = { id: uid(), acts: [] }; t.days.push(d); Object.assign(d, { lodging: '' }, vals); sortDays(t); save(); stack.pop(); V = { s: 'day', tripId: t.id, dayId: d.id }; stack.push({ s: 'trip', tripId: t.id }); render(); }
+    else { d = day(t, V.dayId); Object.assign(d, vals); sortDays(t); save(); back(); }
+    window.scrollTo(0, 0);
+  },
+  'del-day': function () { var tid = V.tripId, did = V.dayId; confirmBox('למחוק את היום ואת כל הפעילויות שבו?', function () { var t = trip(tid); t.days = t.days.filter(function (d) { return d.id !== did; }); save(); stack = [{ s: 'home' }]; V = { s: 'trip', tripId: tid }; render(); }); },
+
+  'new-act': function () {
+    var t = trip(V.tripId);
+    go({ s: 'actForm', tripId: V.tripId, dayId: V.dayId, isNew: true, draft: { name: '', type: typesFor(t)[0], status: 'planned', start: '' } });
+  },
+  'open-act': function (el) { go({ s: 'act', tripId: V.tripId, dayId: V.dayId, actId: el.dataset.id }); },
+  'edit-act': function () { var a = act(day(trip(V.tripId), V.dayId), V.actId); go({ s: 'actForm', tripId: V.tripId, dayId: V.dayId, actId: a.id, draft: Object.assign({}, a) }); },
+  'save-act': function () {
+    var t = trip(V.tripId), d = day(t, V.dayId), vals = collect(), a;
+    if (V.isNew) { a = { id: uid() }; d.acts.push(a); Object.assign(a, V.draft, vals); sortActs(d); save(); stack.pop(); V = { s: 'act', tripId: t.id, dayId: d.id, actId: a.id }; stack.push({ s: 'day', tripId: t.id, dayId: d.id }); render(); }
+    else { a = act(d, V.actId); Object.assign(a, vals); sortActs(d); save(); back(); }
+    window.scrollTo(0, 0);
+  },
+  'dup-act': function () {
+    var t = trip(V.tripId), d = day(t, V.dayId), a = act(d, V.actId), c = Object.assign({}, a, { id: uid(), name: (a.name || 'פעילות') + ' (עותק)', status: 'planned' });
+    d.acts.push(c); sortActs(d); save();
+    go({ s: 'actForm', tripId: t.id, dayId: d.id, actId: c.id, draft: Object.assign({}, c) });
+  },
+  'move-act': function () {
+    var t = trip(V.tripId), d = day(t, V.dayId), a = act(d, V.actId);
+    showModal('<h3>הזזת פעילות</h3><div class="field"><label for="mv-day">ליום</label><select id="mv-day">' +
+      t.days.map(function (x, i) { return '<option value="' + x.id + '"' + (x.id === d.id ? ' selected' : '') + '>יום ' + (i + 1) + ' · ' + fmtShort(x.date) + '</option>'; }).join('') +
+      '</select></div><div class="field"><label for="mv-time">שעה</label><input id="mv-time" type="time" value="' + esc(a.start || '') + '"></div>' +
+      '<div class="btns"><button class="btn primary grow" data-act="move-ok">הזזה</button><button class="btn grow" data-act="close-modal-btn">ביטול</button></div>');
+  },
+  'move-ok': function () {
+    var t = trip(V.tripId), d = day(t, V.dayId), a = act(d, V.actId), nd = day(t, document.getElementById('mv-day').value), time = document.getElementById('mv-time').value;
+    if (time && a.end && a.start) { /* keep duration roughly: just clear end if it would precede start */ if (a.end < time) a.end = ''; }
+    a.start = time;
+    if (nd.id !== d.id) { d.acts = d.acts.filter(function (x) { return x.id !== a.id; }); nd.acts.push(a); }
+    sortActs(nd); save(); closeModal();
+    V = { s: 'act', tripId: t.id, dayId: nd.id, actId: a.id }; stack = [{ s: 'home' }, { s: 'trip', tripId: t.id }, { s: 'day', tripId: t.id, dayId: nd.id }]; render();
+  },
+  'del-act': function () { var tid = V.tripId, did = V.dayId, aid = V.actId; confirmBox('למחוק את הפעילות?', function () { var d = day(trip(tid), did); d.acts = d.acts.filter(function (a) { return a.id !== aid; }); save(); back(); }); },
+
+  'confirm-ok': function () { var f = pendingOk; pendingOk = null; closeModal(); if (f) f(); },
+  'close-modal-btn': closeModal,
+  'set-theme': function (el) { S.theme = el.dataset.v; save(); applySettings(); render(); },
+  'set-font': function (el) { S.font = +el.dataset.v; save(); applySettings(); render(); },
+  'copy-backup': function () {
+    var ta = document.getElementById('backup'), msg = document.getElementById('backup-msg');
+    ta.focus(); ta.select();
+    var done = function () { msg.textContent = 'הועתק.'; };
+    try { navigator.clipboard.writeText(ta.value).then(done, function () { msg.textContent = 'ההעתקה נחסמה. הטקסט מסומן, אפשר להעתיק ידנית.'; }); }
+    catch (e) { msg.textContent = 'ההעתקה נחסמה. הטקסט מסומן, אפשר להעתיק ידנית.'; }
+  },
+  'toggle-notes': function () { V.notesOpen = !V.notesOpen; render(); },
+  'add-trip-text': function () {
+    var msg = document.getElementById('add-msg');
+    try {
+      var d = JSON.parse(document.getElementById('add-text').value.trim());
+      var list = Array.isArray(d.trips) ? d.trips : (Array.isArray(d.days) ? [d] : null);
+      if (!list || !list.length) throw new Error('bad');
+      list.forEach(function (t) {
+        if (!Array.isArray(t.days)) throw new Error('bad');
+        t.id = uid(); t.mode = t.mode === 'domestic' ? 'domestic' : 'abroad';
+        t.days.forEach(function (dy) { dy.id = uid(); dy.acts = Array.isArray(dy.acts) ? dy.acts : []; dy.acts.forEach(function (a) { a.id = uid(); }); });
+        S.trips.unshift(t);
+      });
+      save(); stack = []; V = { s: 'home' }; render();
+    } catch (e) { msg.textContent = 'הטקסט אינו טיול תקין. צריך להדביק את כל הטקסט, מהסוגר הראשון ועד האחרון.'; }
+  },
+  'import-backup': function () {
+    var msg = document.getElementById('backup-msg');
+    try {
+      var d = JSON.parse(document.getElementById('backup').value);
+      if (!d || !Array.isArray(d.trips)) throw new Error('bad');
+      S = Object.assign({ theme: 'auto', font: 1 }, d); save(); applySettings(); stack = []; V = { s: 'home' }; render();
+    } catch (e) { msg.textContent = 'הטקסט אינו גיבוי תקין.'; }
+  }
+};
+
+document.addEventListener('click', function (e) {
+  var el = e.target.closest('[data-act]');
+  if (!el) return;
+  if (el.classList.contains('overlay')) { if (e.target !== el) return; closeModal(); return; }
+  var fn = A[el.dataset.act];
+  if (fn) fn(el, e);
+});
+/* changing the activity type re-renders the form so the type's fields appear */
+document.addEventListener('change', function (e) {
+  if (e.target.id === 'add-file' && e.target.files && e.target.files[0]) {
+    var fr = new FileReader();
+    fr.onload = function () { document.getElementById('add-text').value = fr.result; document.getElementById('add-msg').textContent = 'הקובץ נטען. לחץ "הוספת טיול מהטקסט".'; };
+    fr.onerror = function () { document.getElementById('add-msg').textContent = 'לא הצלחתי לקרוא את הקובץ. אפשר להדביק את הטקסט בשדה.'; };
+    fr.readAsText(e.target.files[0]);
+    return;
+  }
+  if (V.s === 'actForm' && e.target.id === 'f-type') {
+    V.draft = Object.assign(V.draft, collect());
+    render();
+    var el = document.getElementById('f-type'); if (el) el.focus();
+  }
+});
+
+/* ---------- Init ---------- */
+load();
+applySettings();
+render();
+
+/* ---------- PWA ---------- */
+if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
+  window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
+}
+</script>
+</body>
+</html>
