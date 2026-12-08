@@ -195,6 +195,71 @@ function collect() {
   return o;
 }
 
+
+/* ---------- Device settings (mode + AI). Kept apart from trip data so keys never appear in backups ---------- */
+var CFG_KEY = 'getaway.cfg';
+var CFG = { done: false, mode: 'local', provider: 'none', keys: {}, models: {}, lists: {} };
+var cfgMem = null;
+function cfgLoad() {
+  var raw = null;
+  try { raw = localStorage.getItem(CFG_KEY); } catch (e) { raw = cfgMem; }
+  if (raw) { try { CFG = Object.assign(CFG, JSON.parse(raw)); } catch (e) {} }
+}
+function cfgSave() {
+  var raw = JSON.stringify(CFG);
+  try { localStorage.setItem(CFG_KEY, raw); } catch (e) { cfgMem = raw; }
+}
+var PROVIDERS = {
+  claude: { name: 'Claude (Anthropic)', link: 'console.anthropic.com', def: 'claude-sonnet-5-5' },
+  openai: { name: 'ChatGPT (OpenAI)', link: 'platform.openai.com/api-keys', def: '' },
+  gemini: { name: 'Gemini (Google)', link: 'aistudio.google.com/apikey', def: '' },
+  grok: { name: 'Grok (xAI)', link: 'console.x.ai', def: '' }
+};
+function aiReady() { return CFG.provider !== 'none' && !!CFG.keys[CFG.provider]; }
+
+/* Lists the provider's models with the given key: proves the key works and fills the model list. */
+function aiTest(provider, key) {
+  var url, headers = {};
+  if (provider === 'claude') { url = 'https://api.anthropic.com/v1/models?limit=100'; headers = { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }; }
+  else if (provider === 'openai') { url = 'https://api.openai.com/v1/models'; headers = { Authorization: 'Bearer ' + key }; }
+  else if (provider === 'grok') { url = 'https://api.x.ai/v1/models'; headers = { Authorization: 'Bearer ' + key }; }
+  else { url = 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=' + encodeURIComponent(key); }
+  return fetch(url, { headers: headers }).then(function (r) {
+    if (r.status === 401 || r.status === 403 || r.status === 400) throw new Error('המפתח נדחה על ידי הספק (קוד ' + r.status + '). בדוק שהועתק במלואו.');
+    if (!r.ok) throw new Error('הספק החזיר שגיאה (קוד ' + r.status + ').');
+    return r.json();
+  }).then(function (d) {
+    var ids;
+    if (provider === 'gemini') ids = (d.models || []).filter(function (m) { return (m.supportedGenerationMethods || []).indexOf('generateContent') >= 0; }).map(function (m) { return m.name.replace(/^models\//, ''); });
+    else ids = (d.data || []).map(function (m) { return m.id; });
+    if (provider === 'openai') ids = ids.filter(function (i) { return /^(gpt|o\d|chatgpt)/.test(i) && !/(audio|realtime|tts|transcribe|image|embedding|moderation|search)/.test(i); });
+    return ids;
+  }, function (e) {
+    if (e instanceof TypeError) throw new Error('אין חיבור לספק. ייתכן שאין רשת, או שהספק חוסם קריאות ישירות מדפדפן.');
+    throw e;
+  });
+}
+function aiBox() {
+  var pv = CFG.provider, h = '<div class="field"><label for="ai-provider">ספק AI</label><select id="ai-provider"><option value="none"' + (pv === 'none' ? ' selected' : '') + '>ללא AI</option>' +
+    Object.keys(PROVIDERS).map(function (k) { return '<option value="' + k + '"' + (pv === k ? ' selected' : '') + '>' + esc(PROVIDERS[k].name) + '</option>'; }).join('') + '</select></div>';
+  if (pv === 'none') return h + '<p class="sub">ללא AI: בונים טיול, יום ופעילות ידנית. אפשר לחבר ספק בכל זמן מההגדרות.</p>';
+  var P = PROVIDERS[pv], list = CFG.lists[pv] || [];
+  h += '<div class="field"><label for="ai-key">מפתח API</label><input id="ai-key" type="password" autocomplete="off" spellcheck="false" value="' + esc(CFG.keys[pv] || '') + '"></div>' +
+    '<div class="field"><label for="ai-model">מודל</label><input id="ai-model" list="ai-models" autocomplete="off" spellcheck="false" value="' + esc(CFG.models[pv] || P.def) + '"><datalist id="ai-models">' + list.map(function (m) { return '<option value="' + esc(m) + '">'; }).join('') + '</datalist></div>' +
+    '<div class="btns"><button class="btn" data-act="ai-test">בדיקת חיבור</button></div><p class="sub" id="ai-msg" role="status"></p>' +
+    '<p class="sub">מפתח נוצר באתר הספק (' + esc(P.link) + '). זה מפתח API ולא מנוי, והשימוש מחויב לפי הצריכה בחשבון שלך. המפתח נשמר במכשיר הזה בלבד ולא נכלל בגיבוי.</p>';
+  return h;
+}
+function renderWelcome() {
+  return '<main class="wrap"><h1 style="margin:1.2rem 0 .3rem">לטיול יצאנו</h1><p class="sub" style="margin-top:0">כמה הגדרות לפני שמתחילים. הכל ניתן לשינוי אחר כך בהגדרות.</p>' +
+    '<h2 class="sec">סוג התקנה</h2><div class="card"><div class="seg" style="flex-direction:column">' +
+    [['local', 'מקומית, ללא סנכרון', 'הנתונים נשארים במכשיר הזה.'], ['full', 'מלאה, עם חשבון גוגל', 'סנכרון בין מכשירים דרך Google Drive (ההתחברות תתווסף בשלב מאוחר, הבחירה נשמרת).']].map(function (o) {
+      return '<button class="btn" style="text-align:start;justify-content:flex-start;display:block;height:auto;padding:.7rem .9rem" data-act="set-mode" data-v="' + o[0] + '" aria-pressed="' + (CFG.mode === o[0]) + '"><b>' + o[1] + '</b><br><span style="font-weight:400;font-size:.85rem">' + o[2] + '</span></button>';
+    }).join('') + '</div></div>' +
+    '<h2 class="sec">חיבור ל-AI (לא חובה)</h2><div class="card">' + aiBox() + '</div>' +
+    '<div class="btns" style="margin:1rem 0 2rem"><button class="btn primary grow" data-act="welcome-done">התחלה</button></div></main>';
+}
+
 /* ---------- Screens ---------- */
 function bar(title, back, extra) {
   return '<header class="bar">' +
@@ -352,6 +417,9 @@ function renderSettings() {
     '</div></div><div class="field" style="margin:0"><label>גודל פונט</label><div class="seg">' +
     [[0, 'קטן'], [1, 'רגיל'], [2, 'גדול']].map(function (o) { return '<button class="btn" data-act="set-font" data-v="' + o[0] + '" aria-pressed="' + (S.font === o[0]) + '">' + o[1] + '</button>'; }).join('') +
     '</div></div></div>';
+  h += '<h2 class="sec">התקנה וחיבור AI</h2><div class="card"><div class="field"><label>סוג התקנה</label><div class="seg">' +
+    [['local', 'מקומית'], ['full', 'מלאה (גוגל)']].map(function (o) { return '<button class="btn" data-act="set-mode" data-v="' + o[0] + '" aria-pressed="' + (CFG.mode === o[0]) + '">' + o[1] + '</button>'; }).join('') +
+    '</div>' + (CFG.mode === 'full' ? '<p class="sub">ההתחברות לגוגל והסנכרון יתווספו בשלב מאוחר.</p>' : '') + '</div>' + aiBox() + '</div>';
   h += '<h2 class="sec">הוספת טיול</h2><div class="card"><p class="sub" style="margin-top:0">מוסיף טיול מטקסט (או מקובץ JSON) לצד הטיולים הקיימים, בלי למחוק אותם.</p>' +
     '<div class="field"><label for="add-file">טעינה מקובץ (JSON או טקסט)</label><input id="add-file" type="file"></div>' +
     '<div class="field"><label for="add-text">או הדבקת טקסט הטיול</label><textarea id="add-text" class="mono" data-nobind="1"></textarea></div>' +
@@ -374,7 +442,7 @@ function confirmBox(text, ok) {
 /* ---------- Render ---------- */
 var stack = [];
 function render() {
-  var fn = { home: renderHome, trip: renderTrip, tripForm: renderTripForm, day: renderDay, dayForm: renderDayForm, act: renderAct, actForm: renderActForm, settings: renderSettings }[V.s];
+  var fn = { home: renderHome, trip: renderTrip, tripForm: renderTripForm, day: renderDay, dayForm: renderDayForm, act: renderAct, actForm: renderActForm, settings: renderSettings, welcome: renderWelcome }[V.s];
   document.getElementById('app').innerHTML = fn();
   if (FORMS[V.s] && V.snap === undefined) V.snap = JSON.stringify(collect());
   syncHistory();
@@ -428,6 +496,22 @@ function sanitize() {
 /* ---------- Actions ---------- */
 var A = {
   'back': requestBack,
+  'set-mode': function (el) { CFG.mode = el.dataset.v; cfgSave(); render(); },
+  'welcome-done': function () { CFG.done = true; cfgSave(); stack = []; V = { s: 'home' }; render(); },
+  'ai-test': function () {
+    var pv = CFG.provider, key = document.getElementById('ai-key').value.trim(), msg = document.getElementById('ai-msg');
+    if (!key) { msg.textContent = 'הדבק מפתח API.'; return; }
+    CFG.keys[pv] = key; cfgSave();
+    msg.textContent = 'בודק...';
+    aiTest(pv, key).then(function (ids) {
+      CFG.lists[pv] = ids; var mi = document.getElementById('ai-model');
+      if (mi && !mi.value && ids.length) mi.value = ids[0];
+      if (mi) { CFG.models[pv] = mi.value.trim(); }
+      cfgSave();
+      var dl = document.getElementById('ai-models'); if (dl) dl.innerHTML = ids.map(function (m) { return '<option value="' + esc(m) + '">'; }).join('');
+      msg.textContent = 'החיבור תקין. נמצאו ' + ids.length + ' מודלים' + (mi && ids.indexOf(mi.value.trim()) < 0 ? ' (המודל שהוגדר אינו ברשימה, בחר מודל אחר)' : '') + '.';
+    }).catch(function (e) { msg.textContent = e.message; });
+  },
   'dirty-save': function () { closeModal(); A[FORMS[V.s]](); },
   'dirty-discard': function () { closeModal(); V.snap = undefined; back(); },
   'settings': function () { go({ s: 'settings' }); },
@@ -542,6 +626,9 @@ document.addEventListener('click', function (e) {
 });
 /* changing the activity type re-renders the form so the type's fields appear */
 document.addEventListener('change', function (e) {
+  if (e.target.id === 'ai-provider') { CFG.provider = e.target.value; cfgSave(); render(); return; }
+  if (e.target.id === 'ai-key') { CFG.keys[CFG.provider] = e.target.value.trim(); cfgSave(); return; }
+  if (e.target.id === 'ai-model') { CFG.models[CFG.provider] = e.target.value.trim(); cfgSave(); return; }
   if (e.target.id === 'add-file' && e.target.files && e.target.files[0]) {
     var f = e.target.files[0], msgEl = document.getElementById('add-msg');
     if (!/\.(json|txt)$/i.test(f.name) && f.type.indexOf('json') < 0 && f.type.indexOf('text/plain') < 0) {
@@ -564,7 +651,9 @@ document.addEventListener('change', function (e) {
 
 /* ---------- Init ---------- */
 load();
+cfgLoad();
 applySettings();
+if (!CFG.done) V = { s: 'welcome' };
 render();
 
 /* ---------- PWA ---------- */
