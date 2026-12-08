@@ -352,8 +352,8 @@ function renderSettings() {
     '</div></div><div class="field" style="margin:0"><label>גודל פונט</label><div class="seg">' +
     [[0, 'קטן'], [1, 'רגיל'], [2, 'גדול']].map(function (o) { return '<button class="btn" data-act="set-font" data-v="' + o[0] + '" aria-pressed="' + (S.font === o[0]) + '">' + o[1] + '</button>'; }).join('') +
     '</div></div></div>';
-  h += '<h2 class="sec">הוספת טיול</h2><div class="card"><p class="sub" style="margin-top:0">מוסיף טיול מטקסט (או מקובץ .json) לצד הטיולים הקיימים, בלי למחוק אותם.</p>' +
-    '<div class="field"><label for="add-file">טעינה מקובץ (במחשב)</label><input id="add-file" type="file"></div>' +
+  h += '<h2 class="sec">הוספת טיול</h2><div class="card"><p class="sub" style="margin-top:0">מוסיף טיול מטקסט (או מקובץ JSON) לצד הטיולים הקיימים, בלי למחוק אותם.</p>' +
+    '<div class="field"><label for="add-file">טעינה מקובץ (JSON או טקסט)</label><input id="add-file" type="file"></div>' +
     '<div class="field"><label for="add-text">או הדבקת טקסט הטיול</label><textarea id="add-text" class="mono" data-nobind="1"></textarea></div>' +
     '<div class="btns"><button class="btn primary" data-act="add-trip-text">הוספת טיול מהטקסט</button></div><p class="sub" id="add-msg" role="status"></p></div>';
   h += '<h2 class="sec">גיבוי</h2><div class="card"><p class="sub" style="margin-top:0">הנתונים נשמרים בדפדפן הזה בלבד. כדי לגבות או להעביר למכשיר אחר, העתק את הטקסט ושמור אותו, או הדבק גיבוי ולחץ ייבוא.</p>' +
@@ -363,7 +363,7 @@ function renderSettings() {
 }
 
 /* ---------- Modal ---------- */
-function showModal(html) { document.getElementById('modal').innerHTML = '<div class="overlay" data-act="close-modal"><div class="sheet" data-stop="1">' + html + '</div></div>'; }
+function showModal(html) { document.getElementById('modal').innerHTML = '<div class="overlay" data-act="close-modal"><div class="sheet" data-stop="1">' + html + '</div></div>'; ensureArmed(); }
 function closeModal() { document.getElementById('modal').innerHTML = ''; }
 var pendingOk = null;
 function confirmBox(text, ok) {
@@ -376,11 +376,34 @@ var stack = [];
 function render() {
   var fn = { home: renderHome, trip: renderTrip, tripForm: renderTripForm, day: renderDay, dayForm: renderDayForm, act: renderAct, actForm: renderActForm, settings: renderSettings }[V.s];
   document.getElementById('app').innerHTML = fn();
+  if (FORMS[V.s] && V.snap === undefined) V.snap = JSON.stringify(collect());
+  ensureArmed();
   document.querySelectorAll('.clamp').forEach(function (c) {
     var b = c.parentNode.querySelector('.more');
     if (b && (V.notesOpen || c.scrollHeight > c.clientHeight + 1)) b.style.display = 'inline-block';
   });
 }
+/* ---------- Back button: History API + unsaved-changes guard ---------- */
+var FORMS = { tripForm: 'save-trip', dayForm: 'save-day', actForm: 'save-act' };
+var armed = false;
+/* One extra history entry sits "above" the app whenever there is somewhere to go back to,
+   so the phone's Back button lands on popstate (handled below) instead of leaving the app. */
+function ensureArmed() {
+  var deep = V.s !== 'home' || stack.length > 0 || document.getElementById('modal').innerHTML !== '';
+  if (deep && !armed) { try { history.pushState({ g: 1 }, ''); armed = true; } catch (e) {} }
+}
+function isDirty() { return !!FORMS[V.s] && V.snap !== undefined && JSON.stringify(collect()) !== V.snap; }
+function handleBack() {
+  if (document.getElementById('modal').innerHTML !== '') { closeModal(); return; }
+  if (isDirty()) {
+    showModal('<h3>חזרה ללא שמירת השינויים?</h3><p>עשית שינויים שעדיין לא נשמרו.</p><div class="btns"><button class="btn primary grow" data-act="dirty-save">שמור שינויים</button><button class="btn danger grow" data-act="dirty-discard">אל תשמור שינויים</button></div>');
+    return;
+  }
+  if (V.s === 'home' && stack.length === 0) { try { history.back(); } catch (e) {} return; }
+  back();
+}
+window.addEventListener('popstate', function () { armed = false; handleBack(); ensureArmed(); });
+function requestBack() { if (armed) history.back(); else handleBack(); }
 function go(v, keepScroll) { stack.push(V); V = v; render(); if (!keepScroll) window.scrollTo(0, 0); }
 function replaceTop(v) { V = v; render(); }
 function back() { V = stack.pop() || { s: 'home' }; sanitize(); render(); window.scrollTo(0, 0); }
@@ -394,7 +417,9 @@ function sanitize() {
 
 /* ---------- Actions ---------- */
 var A = {
-  'back': back,
+  'back': requestBack,
+  'dirty-save': function () { closeModal(); A[FORMS[V.s]](); },
+  'dirty-discard': function () { closeModal(); V.snap = undefined; back(); },
   'settings': function () { go({ s: 'settings' }); },
   'new-trip': function () { go({ s: 'tripForm', isNew: true, draft: { name: '', mode: 'abroad', start: '', end: '', desc: '', prompt: '', notes: '' } }); },
   'open-trip': function (el) { go({ s: 'trip', tripId: el.dataset.id }); },
@@ -508,10 +533,16 @@ document.addEventListener('click', function (e) {
 /* changing the activity type re-renders the form so the type's fields appear */
 document.addEventListener('change', function (e) {
   if (e.target.id === 'add-file' && e.target.files && e.target.files[0]) {
+    var f = e.target.files[0], msgEl = document.getElementById('add-msg');
+    if (!/\.(json|txt)$/i.test(f.name) && f.type.indexOf('json') < 0 && f.type.indexOf('text/plain') < 0) {
+      msgEl.textContent = 'קובץ מסוג זה (' + f.name + ') יומר לטיול כשיחובר ספק AI (בשלב מאוחר יותר). בינתיים נתמכים קבצי JSON וטקסט.';
+      e.target.value = '';
+      return;
+    }
     var fr = new FileReader();
-    fr.onload = function () { document.getElementById('add-text').value = fr.result; document.getElementById('add-msg').textContent = 'הקובץ נטען. לחץ "הוספת טיול מהטקסט".'; };
-    fr.onerror = function () { document.getElementById('add-msg').textContent = 'לא הצלחתי לקרוא את הקובץ. אפשר להדביק את הטקסט בשדה.'; };
-    fr.readAsText(e.target.files[0]);
+    fr.onload = function () { document.getElementById('add-text').value = fr.result; msgEl.textContent = 'הקובץ נטען. לחץ "הוספת טיול מהטקסט".'; };
+    fr.onerror = function () { msgEl.textContent = 'לא הצלחתי לקרוא את הקובץ. אפשר להדביק את הטקסט בשדה.'; };
+    fr.readAsText(f);
     return;
   }
   if (V.s === 'actForm' && e.target.id === 'f-type') {
