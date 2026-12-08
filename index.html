@@ -363,7 +363,7 @@ function renderSettings() {
 }
 
 /* ---------- Modal ---------- */
-function showModal(html) { document.getElementById('modal').innerHTML = '<div class="overlay" data-act="close-modal"><div class="sheet" data-stop="1">' + html + '</div></div>'; ensureArmed(); }
+function showModal(html) { document.getElementById('modal').innerHTML = '<div class="overlay" data-act="close-modal"><div class="sheet" data-stop="1">' + html + '</div></div>'; }
 function closeModal() { document.getElementById('modal').innerHTML = ''; }
 var pendingOk = null;
 function confirmBox(text, ok) {
@@ -377,7 +377,7 @@ function render() {
   var fn = { home: renderHome, trip: renderTrip, tripForm: renderTripForm, day: renderDay, dayForm: renderDayForm, act: renderAct, actForm: renderActForm, settings: renderSettings }[V.s];
   document.getElementById('app').innerHTML = fn();
   if (FORMS[V.s] && V.snap === undefined) V.snap = JSON.stringify(collect());
-  ensureArmed();
+  syncHistory();
   document.querySelectorAll('.clamp').forEach(function (c) {
     var b = c.parentNode.querySelector('.more');
     if (b && (V.notesOpen || c.scrollHeight > c.clientHeight + 1)) b.style.display = 'inline-block';
@@ -385,25 +385,35 @@ function render() {
 }
 /* ---------- Back button: History API + unsaved-changes guard ---------- */
 var FORMS = { tripForm: 'save-trip', dayForm: 'save-day', actForm: 'save-act' };
-var armed = false;
-/* One extra history entry sits "above" the app whenever there is somewhere to go back to,
-   so the phone's Back button lands on popstate (handled below) instead of leaving the app. */
-function ensureArmed() {
-  var deep = V.s !== 'home' || stack.length > 0 || document.getElementById('modal').innerHTML !== '';
-  if (deep && !armed) { try { history.pushState({ g: 1 }, ''); armed = true; } catch (e) {} }
+/* The browser history mirrors the in-app stack: one history entry per stack level.
+   Phone Back therefore walks the same path as the in-app back arrow, and at the top level it leaves the app. */
+var hdepth = 0, ignorePop = 0;
+function syncHistory() {
+  var D = stack.length;
+  while (hdepth < D) { hdepth++; try { history.pushState({ d: hdepth }, ''); } catch (e) {} }
+  if (hdepth > D) { var n = hdepth - D; hdepth = D; ignorePop++; try { history.go(-n); } catch (e) { ignorePop--; } }
 }
 function isDirty() { return !!FORMS[V.s] && V.snap !== undefined && JSON.stringify(collect()) !== V.snap; }
-function handleBack() {
-  if (document.getElementById('modal').innerHTML !== '') { closeModal(); return; }
+/* Returns true when it consumed the Back request (closed a dialog or asked about unsaved changes). */
+function blocked() {
+  if (document.getElementById('modal').innerHTML !== '') { closeModal(); return true; }
   if (isDirty()) {
     showModal('<h3>חזרה ללא שמירת השינויים?</h3><p>עשית שינויים שעדיין לא נשמרו.</p><div class="btns"><button class="btn primary grow" data-act="dirty-save">שמור שינויים</button><button class="btn danger grow" data-act="dirty-discard">אל תשמור שינויים</button></div>');
+    return true;
+  }
+  return false;
+}
+window.addEventListener('popstate', function (e) {
+  if (ignorePop > 0) { ignorePop--; return; }
+  hdepth = (e.state && e.state.d) || 0;
+  if (blocked()) { /* stay on this screen: step the history forward again */
+    hdepth++; ignorePop++; try { history.go(1); } catch (er) { ignorePop--; }
     return;
   }
-  if (V.s === 'home' && stack.length === 0) { try { history.back(); } catch (e) {} return; }
+  if (stack.length === 0) { hdepth = 0; return; }
   back();
-}
-window.addEventListener('popstate', function () { armed = false; handleBack(); ensureArmed(); });
-function requestBack() { if (armed) history.back(); else handleBack(); }
+});
+function requestBack() { if (!blocked()) back(); }
 function go(v, keepScroll) { stack.push(V); V = v; render(); if (!keepScroll) window.scrollTo(0, 0); }
 function replaceTop(v) { V = v; render(); }
 function back() { V = stack.pop() || { s: 'home' }; sanitize(); render(); window.scrollTo(0, 0); }
