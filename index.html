@@ -870,7 +870,7 @@ function renderTrip() {
           '<tr class="r2"><td colspan="3">' + (ab && d.title ? '<b>' + esc(d.title) + '</b><br>' : '') + (acts ? esc(acts) : '<span class="sub">אין פעילויות</span>') + '</td></tr></tbody>';
       }).join('') + '</table></div>';
   }
-  if (t.todo) h += '<h2 class="sec">נושאים לטיפול</h2><div class="card" style="white-space:pre-wrap;overflow-wrap:anywhere">' + esc(t.todo) + '</div>';
+  if (t.todo) h += '<h2 class="sec">נושאים לטיפול</h2><div class="card"><div class="clamp' + (V.todoOpen ? ' open' : '') + '">' + esc(t.todo) + '</div><button class="more" data-act="toggle-todo">' + (V.todoOpen ? 'Less ..' : 'more...') + '</button></div>';
   h += '<button class="btn primary fab" data-act="new-day">' + plus() + ' יום חדש</button></main>';
   return h;
 }
@@ -968,7 +968,7 @@ function renderSettings() {
     '<div class="field"><label for="add-file">טעינה מקובץ (JSON או טקסט)</label><input id="add-file" type="file"></div>' +
     '<div class="field"><label for="add-text">או הדבקת טקסט הטיול</label><textarea id="add-text" class="mono" data-nobind="1"></textarea></div>' +
     '<div class="btns"><button class="btn primary" data-act="add-trip-text">הוספת טיול מהטקסט</button></div><p class="sub" id="add-msg" role="status"></p></div>';
-  h += '<p class="sub" style="text-align:center">לטיול יצאנו · גרסה 2.4.0</p><h2 class="sec">גיבוי</h2><div class="card"><p class="sub" style="margin-top:0">הנתונים נשמרים בדפדפן הזה בלבד. כדי לגבות או להעביר למכשיר אחר, העתק את הטקסט ושמור אותו, או הדבק גיבוי ולחץ ייבוא.</p>' +
+  h += '<p class="sub" style="text-align:center">לטיול יצאנו · גרסה 2.4.1</p><h2 class="sec">גיבוי</h2><div class="card"><p class="sub" style="margin-top:0">הנתונים נשמרים בדפדפן הזה בלבד. כדי לגבות או להעביר למכשיר אחר, העתק את הטקסט ושמור אותו, או הדבק גיבוי ולחץ ייבוא.</p>' +
     '<div class="field"><label for="backup">נתוני הגיבוי</label><textarea id="backup" class="mono" data-nobind="1">' + esc(JSON.stringify(S)) + '</textarea></div>' +
     '<div class="btns"><button class="btn" data-act="copy-backup">העתקה</button><button class="btn danger" data-act="import-backup">ייבוא מהטקסט (מחליף הכל)</button></div><p class="sub" id="backup-msg" role="status"></p></div>';
   return h + '</main>';
@@ -992,7 +992,7 @@ function render() {
   syncHistory();
   document.querySelectorAll('.clamp').forEach(function (c) {
     var b = c.parentNode.querySelector('.more');
-    if (b && (V.notesOpen || c.scrollHeight > c.clientHeight + 1)) b.style.display = 'inline-block';
+    if (b && (c.classList.contains('open') || c.scrollHeight > c.clientHeight + 1)) b.style.display = 'inline-block';
   });
 }
 /* ---------- Back button: History API + unsaved-changes guard ---------- */
@@ -1222,6 +1222,7 @@ var A = {
     catch (e) { msg.textContent = 'ההעתקה נחסמה. הטקסט מסומן, אפשר להעתיק ידנית.'; }
   },
   'toggle-notes': function () { V.notesOpen = !V.notesOpen; render(); },
+  'toggle-todo': function () { V.todoOpen = !V.todoOpen; render(); },
   'add-trip-text': function () {
     var msg = document.getElementById('add-msg');
     try {
