@@ -162,7 +162,10 @@ function save() {
   stampTrips();
   var raw = JSON.stringify(S);
   try { localStorage.setItem(STORE_KEY, raw); } catch (e) { mem = raw; }
-  scheduleMirror();
+  if (DIR.h && DIR.perm !== 'granted' && !DIR.asked && navigator.userActivation && navigator.userActivation.isActive) {
+    DIR.asked = true;
+    dirPerm(true).then(function (p) { if (p === 'granted') return mirrorAll(true); DIR.pending = true; refreshDirBox(); });
+  } else scheduleMirror();
 }
 function uid() { return Math.random().toString(36).slice(2, 10); }
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
@@ -275,7 +278,7 @@ function renderWelcome() {
 
 
 /* ---------- getaway library: mirror every trip to a real folder (File System Access API) ---------- */
-var DIR = { h: null, perm: 'none', last: 0, busy: false, msg: '' };
+var DIR = { h: null, perm: 'none', last: 0, busy: false, msg: '', asked: false, pending: false };
 var FS_OK = typeof window.showDirectoryPicker === 'function';
 function uniqueFolder(t) {
   var base = String(t.name || 'trip').replace(/[\\\/:*?"<>|\u0000-\u001f]+/g, '-').replace(/\s+/g, ' ').trim().replace(/^\.+/, '').slice(0, 60) || 'trip';
@@ -317,7 +320,7 @@ function mirrorAll(force) {
   DIR.busy = true;
   var stage = 'הרשאה';
   return dirPerm(false).then(function (p) {
-    if (p !== 'granted') { DIR.msg = 'אין הרשאה לתיקייה (מצב: ' + p + '). הנתונים נשמרים באפליקציה, והכתיבה לתיקייה תתבצע אחרי מתן הרשאה.'; return; }
+    if (p !== 'granted') { DIR.pending = true; DIR.msg = 'אין הרשאה לתיקייה (מצב: ' + p + '). הנתונים נשמרים באפליקציה, והכתיבה לתיקייה תתבצע אחרי מתן הרשאה.'; return; }
     var list = S.trips.filter(function (t) { return force || written[t.id] !== t.updated; });
     return list.reduce(function (pr, t) {
       return pr.then(function () {
@@ -329,7 +332,7 @@ function mirrorAll(force) {
             .then(function (w) { stage = 'כתיבה'; return w.write(JSON.stringify(t, null, 2)).then(function () { stage = 'סגירת קובץ'; return w.close(); }); });
         }).then(function () { written[t.id] = t.updated; });
       });
-    }, Promise.resolve()).then(function () { DIR.last = Date.now(); DIR.msg = list.length ? 'נכתבו ' + list.length + ' טיולים לתיקייה.' : 'הכל מעודכן.'; });
+    }, Promise.resolve()).then(function () { DIR.pending = false; DIR.last = Date.now(); DIR.msg = list.length ? 'נכתבו ' + list.length + ' טיולים לתיקייה.' : 'הכל מעודכן.'; });
   }).catch(function (e) { DIR.msg = 'הכתיבה לתיקייה נכשלה בשלב "' + stage + '": ' + (e && e.name || '') + ' ' + (e && e.message || e); })
     .then(function () { DIR.busy = false; refreshDirBox(); });
 }
@@ -511,7 +514,7 @@ function renderAiAct() {
 /* Home */
 function renderHome() {
   var h = bar('לטיול יצאנו', false) + '<main class="wrap">';
-  if (DIR.h && DIR.perm !== 'granted') h += '<div class="card" style="margin-bottom:.75rem"><p class="sub" style="margin:0 0 .5rem">הכתיבה לתיקיית getaway מושהית: נדרשת הרשאה.</p><button class="btn primary" data-act="dir-grant">מתן הרשאה</button></div>';
+  if (DIR.h && DIR.perm !== 'granted' && DIR.pending) h += '<div class="card" style="margin-bottom:.75rem"><p class="sub" style="margin:0 0 .5rem">יש שינויים שעוד לא נכתבו לתיקיית getaway: נדרשת הרשאה.</p><button class="btn primary" data-act="dir-grant">מתן הרשאה</button></div>';
   if (!S.trips.length) {
     h += '<div class="empty"><p><b>עדיין אין טיולים</b></p><p>פותחים טיול, מוסיפים יום ופעילויות.</p><button class="btn primary" data-act="new-trip">' + plus() + ' טיול חדש</button></div>';
   } else {

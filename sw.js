@@ -1,5 +1,5 @@
 /* Service worker: cache-first app shell, so the app works offline. Bump VERSION on each release. */
-var VERSION = 'getaway-v2-0-7';
+var VERSION = 'getaway-v2-0-8';
 var SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', function (e) {
