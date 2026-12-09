@@ -314,19 +314,22 @@ function scheduleMirror() { if (!DIR.h) return; clearTimeout(mirrorTimer); mirro
 function mirrorAll(force) {
   if (!DIR.h || DIR.busy) { if (DIR.busy) scheduleMirror(); return Promise.resolve(); }
   DIR.busy = true;
+  var stage = 'הרשאה';
   return dirPerm(false).then(function (p) {
-    if (p !== 'granted') { DIR.msg = 'אין הרשאה לתיקייה. הנתונים נשמרים באפליקציה, והכתיבה לתיקייה תתבצע אחרי מתן הרשאה.'; return; }
+    if (p !== 'granted') { DIR.msg = 'אין הרשאה לתיקייה (מצב: ' + p + '). הנתונים נשמרים באפליקציה, והכתיבה לתיקייה תתבצע אחרי מתן הרשאה.'; return; }
     var list = S.trips.filter(function (t) { return force || written[t.id] !== t.updated; });
     return list.reduce(function (pr, t) {
       return pr.then(function () {
+        stage = 'יצירת תיקיית הטיול "' + t.folder + '"';
         return DIR.h.getDirectoryHandle(t.folder, { create: true }).then(function (dir) {
-          return dir.getDirectoryHandle('attachments', { create: true }).then(function () { return dir.getFileHandle('trip.json', { create: true }); })
-            .then(function (fh) { return fh.createWritable(); })
-            .then(function (w) { return w.write(JSON.stringify(t, null, 2)).then(function () { return w.close(); }); });
+          stage = 'יצירת attachments';
+          return dir.getDirectoryHandle('attachments', { create: true }).then(function () { stage = 'יצירת trip.json'; return dir.getFileHandle('trip.json', { create: true }); })
+            .then(function (fh) { stage = 'פתיחת כתיבה'; return fh.createWritable(); })
+            .then(function (w) { stage = 'כתיבה'; return w.write(JSON.stringify(t, null, 2)).then(function () { stage = 'סגירת קובץ'; return w.close(); }); });
         }).then(function () { written[t.id] = t.updated; });
       });
     }, Promise.resolve()).then(function () { DIR.last = Date.now(); DIR.msg = list.length ? 'נכתבו ' + list.length + ' טיולים לתיקייה.' : 'הכל מעודכן.'; });
-  }).catch(function (e) { DIR.msg = 'הכתיבה לתיקייה נכשלה: ' + (e && e.message || e); })
+  }).catch(function (e) { DIR.msg = 'הכתיבה לתיקייה נכשלה בשלב "' + stage + '": ' + (e && e.name || '') + ' ' + (e && e.message || e); })
     .then(function () { DIR.busy = false; refreshDirBox(); });
 }
 function readFolderTrips() {
