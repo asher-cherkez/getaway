@@ -731,8 +731,16 @@ function runDays() {
     IMP.stage = IMP.cancel ? 'review' : 'review'; render();
   });
 }
+function importTodo() {
+  var out = [];
+  String(IMP.notes || '').split('\n').forEach(function (l) { l = l.replace(/^\s*[-•*]\s*/, '').trim(); if (l) out.push('• ' + l); });
+  IMP.days.forEach(function (d, i) {
+    String(d.note || '').split('\n').forEach(function (l) { l = l.replace(/^\s*[-•*]\s*/, '').trim(); if (l) out.push('• יום ' + (i + 1) + (d.date ? ' (' + fmtShort(d.date) + ')' : '') + ': ' + l); });
+  });
+  return out.join('\n');
+}
 function buildTrip() {
-  var T = IMP.trip, t = { id: uid(), name: T.name, mode: T.mode, start: T.start, end: T.end, desc: T.desc, prompt: '', notes: T.notes, days: [] };
+  var T = IMP.trip, t = { id: uid(), name: T.name, mode: T.mode, start: T.start, end: T.end, desc: T.desc, prompt: '', notes: T.notes, todo: importTodo(), days: [] };
   IMP.days.forEach(function (d) {
     var f = d.fields || { title: d.title, lodging: '', summary: '', important: '', tomorrow: '', blog: '' };
     var day = { id: uid(), date: d.date || '', title: f.title, lodging: f.lodging, summary: f.summary, important: f.important, tomorrow: f.tomorrow, blog: f.blog, acts: [] };
@@ -829,14 +837,14 @@ var TRIP_FIELDS = [
   ['name', 'שם הטיול'],
   ['mode', 'סוג טיול', 'select', [['abroad', MODES.abroad], ['domestic', MODES.domestic]]],
   ['start', 'תאריך התחלה', 'date'], ['end', 'תאריך סיום', 'date'],
-  ['desc', 'תיאור', 'area'], ['prompt', 'פרומפט הנחיות (ל-AI בהמשך)', 'area'], ['notes', 'הערות והארות כלליות', 'area']
+  ['desc', 'תיאור', 'area'], ['prompt', 'פרומפט הנחיות (ל-AI בהמשך)', 'area'], ['notes', 'הערות והארות כלליות', 'area'], ['todo', 'נושאים לטיפול', 'area']
 ];
 function renderTripForm() {
   var d = V.draft;
   var h = formBar(V.isNew ? 'טיול חדש' : 'עריכת טיול', 'save-trip') + '<main class="wrap"><div id="form">';
   h += fieldHtml(TRIP_FIELDS[0], d.name) + fieldHtml(TRIP_FIELDS[1], d.mode);
   h += '<div class="field-grid">' + fieldHtml(TRIP_FIELDS[2], d.start) + fieldHtml(TRIP_FIELDS[3], d.end) + '</div>';
-  h += fieldHtml(TRIP_FIELDS[4], d.desc) + fieldHtml(TRIP_FIELDS[5], d.prompt) + fieldHtml(TRIP_FIELDS[6], d.notes);
+  h += fieldHtml(TRIP_FIELDS[4], d.desc) + fieldHtml(TRIP_FIELDS[5], d.prompt) + fieldHtml(TRIP_FIELDS[6], d.notes) + fieldHtml(TRIP_FIELDS[7], d.todo);
   h += '</div>';
   if (!V.isNew) h += '<h2 class="sec">אזור מסוכן</h2><button class="btn danger" data-act="del-trip">מחיקת הטיול</button>';
   return h + '</main>';
@@ -862,6 +870,7 @@ function renderTrip() {
           '<tr class="r2"><td colspan="3">' + (ab && d.title ? '<b>' + esc(d.title) + '</b><br>' : '') + (acts ? esc(acts) : '<span class="sub">אין פעילויות</span>') + '</td></tr></tbody>';
       }).join('') + '</table></div>';
   }
+  if (t.todo) h += '<h2 class="sec">נושאים לטיפול</h2><div class="card" style="white-space:pre-wrap;overflow-wrap:anywhere">' + esc(t.todo) + '</div>';
   h += '<button class="btn primary fab" data-act="new-day">' + plus() + ' יום חדש</button></main>';
   return h;
 }
@@ -959,7 +968,7 @@ function renderSettings() {
     '<div class="field"><label for="add-file">טעינה מקובץ (JSON או טקסט)</label><input id="add-file" type="file"></div>' +
     '<div class="field"><label for="add-text">או הדבקת טקסט הטיול</label><textarea id="add-text" class="mono" data-nobind="1"></textarea></div>' +
     '<div class="btns"><button class="btn primary" data-act="add-trip-text">הוספת טיול מהטקסט</button></div><p class="sub" id="add-msg" role="status"></p></div>';
-  h += '<p class="sub" style="text-align:center">לטיול יצאנו · גרסה 2.3.1</p><h2 class="sec">גיבוי</h2><div class="card"><p class="sub" style="margin-top:0">הנתונים נשמרים בדפדפן הזה בלבד. כדי לגבות או להעביר למכשיר אחר, העתק את הטקסט ושמור אותו, או הדבק גיבוי ולחץ ייבוא.</p>' +
+  h += '<p class="sub" style="text-align:center">לטיול יצאנו · גרסה 2.4.0</p><h2 class="sec">גיבוי</h2><div class="card"><p class="sub" style="margin-top:0">הנתונים נשמרים בדפדפן הזה בלבד. כדי לגבות או להעביר למכשיר אחר, העתק את הטקסט ושמור אותו, או הדבק גיבוי ולחץ ייבוא.</p>' +
     '<div class="field"><label for="backup">נתוני הגיבוי</label><textarea id="backup" class="mono" data-nobind="1">' + esc(JSON.stringify(S)) + '</textarea></div>' +
     '<div class="btns"><button class="btn" data-act="copy-backup">העתקה</button><button class="btn danger" data-act="import-backup">ייבוא מהטקסט (מחליף הכל)</button></div><p class="sub" id="backup-msg" role="status"></p></div>';
   return h + '</main>';
@@ -1136,9 +1145,9 @@ var A = {
   'dirty-save': function () { closeModal(); A[FORMS[V.s]](); },
   'dirty-discard': function () { closeModal(); V.snap = undefined; back(); },
   'settings': function () { go({ s: 'settings' }); },
-  'new-trip': function () { go({ s: 'tripForm', isNew: true, draft: { name: '', mode: 'abroad', start: '', end: '', desc: '', prompt: '', notes: '' } }); },
+  'new-trip': function () { go({ s: 'tripForm', isNew: true, draft: { name: '', mode: 'abroad', start: '', end: '', desc: '', prompt: '', notes: '', todo: '' } }); },
   'open-trip': function (el) { go({ s: 'trip', tripId: el.dataset.id }); },
-  'edit-trip': function () { var t = trip(V.tripId); go({ s: 'tripForm', tripId: t.id, draft: { name: t.name, mode: t.mode, start: t.start, end: t.end, desc: t.desc, prompt: t.prompt, notes: t.notes } }); },
+  'edit-trip': function () { var t = trip(V.tripId); go({ s: 'tripForm', tripId: t.id, draft: { name: t.name, mode: t.mode, start: t.start, end: t.end, desc: t.desc, prompt: t.prompt, notes: t.notes, todo: t.todo || '' } }); },
   'save-trip': function () {
     var d = collect(), t;
     if (V.isNew) {
