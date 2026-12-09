@@ -427,8 +427,9 @@ function aiCall(system, parts, maxTokens) {
   var hasBin = parts.some(function (x) { return x.kind !== 'text'; });
   if (pv === 'claude') {
     var content = parts.map(function (x) {
-      if (x.kind === 'text') return { type: 'text', text: x.text };
-      return { type: x.kind === 'pdf' ? 'document' : 'image', source: { type: 'base64', media_type: x.mime, data: x.b64 } };
+      var blk = x.kind === 'text' ? { type: 'text', text: x.text } : { type: x.kind === 'pdf' ? 'document' : 'image', source: { type: 'base64', media_type: x.mime, data: x.b64 } };
+      if (x.cache) blk.cache_control = { type: 'ephemeral' };
+      return blk;
     });
     return postJson('https://api.anthropic.com/v1/messages', { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
       { model: model, max_tokens: maxTokens || 4096, system: system, messages: [{ role: 'user', content: content }] })
@@ -647,6 +648,127 @@ function refreshDrive() {
   if (V.s === 'home') render();
 }
 
+
+/* ---------- AI trip import: document -> outline (1 call) -> one call per day ---------- */
+var IMP = null;
+function stripFences(t) { return String(t || ''); }
+function callJson(system, parts, maxTokens) {
+  function once() { return aiCall(system, parts, maxTokens).then(parseJsonReply); }
+  return once().catch(function (e) {
+    if (V.s !== 'aiTrip') throw e;
+    return new Promise(function (r) { setTimeout(r, 1500); }).then(once);
+  });
+}
+function srcPartsFrom(att, txt) {
+  var parts = [];
+  if (att && att.kind !== 'text') { att.cache = true; parts.push(att); }
+  else if (att && att.kind === 'text') parts.push({ kind: 'text', cache: true, text: 'SOURCE DOCUMENT:\n-----\n' + att.text + '\n-----' });
+  else parts.push({ kind: 'text', cache: true, text: 'SOURCE TEXT:\n-----\n' + txt + '\n-----' });
+  return parts;
+}
+function dateOk(x) { return /^\d{4}-\d{2}-\d{2}$/.test(x || '') ? x : ''; }
+function str(x) { return x == null ? '' : String(x).trim(); }
+function outlinePrompt() {
+  return 'You convert a travel-plan document into a structured trip for a Hebrew travel-planning app.\n' +
+    'Reply with a single JSON object and nothing else (no markdown fences):\n' +
+    '{"trip":{"name":"","mode":"abroad","start":"YYYY-MM-DD","end":"YYYY-MM-DD","desc":"","notes":""},"days":[{"date":"YYYY-MM-DD","title":"","hint":""}],"notes":""}\n\n' +
+    '- name: short Hebrew trip name. mode: "abroad", or "domestic" only for a single-day outing inside one\'s own country.\n' +
+    '- desc: one or two Hebrew sentences summarizing the trip.\n' +
+    '- trip.notes: general notes of the whole trip that do not belong to one specific day (packing, tips, contacts, general reminders), in Hebrew, plain text with line breaks. Copy faithfully, do not invent.\n' +
+    '- days: every day of the trip, in order, one entry per calendar day that has content. date comes from the source (if the year is missing, pick the year that fits; today is ' + new Date().toISOString().slice(0, 10) + '). title: short Hebrew title (destination or theme). hint: the heading or first words of that day\'s section exactly as written in the source, so it can be located.\n' +
+    '- Do not include activity details at this stage.\n' +
+    '- top-level notes: short Hebrew remarks about anything ambiguous, missing or inconsistent in the source.';
+}
+function dayPrompt(mode) {
+  var kinds = typesFor({ mode: mode });
+  return 'You extract ONE day of a trip from a travel-plan document for a Hebrew travel-planning app.\n' +
+    'Reply with a single JSON object and nothing else (no markdown fences):\n' +
+    '{"day":{"title":"","lodging":"","summary":"","important":"","tomorrow":"","blog":"","acts":[{...}]},"notes":""}\n\n' +
+    'day fields (strings, Hebrew): title (short), lodging (where the traveller sleeps that night: name and short details), summary (2-3 lines about the day), important (important things to know that day: tickets, opening-hour caveats, deadlines), tomorrow (preparations to do for the next day), blog (free notes of that day). Empty string when the source has nothing.\n' +
+    'acts: ALL activities of that day, in chronological order, none merged or dropped (meals, transport, flights, check-ins, sights, hikes). Each activity has these string fields: ' +
+    'name (short Hebrew title), type (exactly one of: ' + kinds.join(', ') + '), start and end ("HH:MM" 24-hour, or empty), location (address or place name), status ("booked" if the source says it is booked, ordered or paid, otherwise "planned"), travel, info, directions, todo, details, alt, link, cost, booking (reservation number), secret (PIN or access code), pay (exactly one of: ' + PAY.filter(Boolean).join(', ') + ', or empty), cancel (cancellation terms).\n' +
+    'Extra fields by type:\n' + kinds.map(function (k) { return '- ' + k + ' (' + TYPES[k].l + '): ' + (TYPES[k].f.length ? TYPES[k].f.map(function (f) { return f[0] + ' = ' + f[1]; }).join('; ') : 'none'); }).join('\n') + '\n\n' +
+    'Rules:\n1. Use only information present in the source. Never invent details; use an empty string for anything unknown.\n' +
+    '2. Descriptive values in Hebrew; keep proper names, addresses, codes, numbers and URLs exactly as in the source.\n' +
+    '3. Put web links found for an activity in its link field. Put alternatives ("or ...") in alt. Put preparation to do beforehand in todo.\n' +
+    '4. A stay is one lodging activity on the check-in day only; the nights after it appear only in the day\'s lodging field.\n' +
+    '5. In notes, mention anything uncertain, missing or inconsistent in that day\'s part of the source (short, Hebrew).';
+}
+function dayJob(d, i) {
+  var t = IMP.trip, extra = IMP.userText ? '\nExtra instructions from the user: ' + IMP.userText : '';
+  var instr = 'Extract ONLY day number ' + (i + 1) + ' of ' + IMP.days.length + '. Date: ' + (d.date || 'unknown') + '. Title: ' + (d.title || '') + '. Its section in the source starts with: "' + (d.hint || '') + '".\n' +
+    'Trip: "' + t.name + '". All days: ' + IMP.days.map(function (x, k) { return (k + 1) + '=' + (x.date || '?'); }).join(', ') + '.' + extra;
+  d.status = 'running'; d.err = '';
+  return callJson(dayPrompt(t.mode), IMP.src.concat([{ kind: 'text', text: instr }]), 8000).then(function (r) {
+    var dd = r.day || {}, kinds = { mode: t.mode };
+    d.fields = { title: str(dd.title) || d.title, lodging: str(dd.lodging), summary: str(dd.summary), important: str(dd.important), tomorrow: str(dd.tomorrow), blog: str(dd.blog) };
+    d.acts = (Array.isArray(dd.acts) ? dd.acts : []).map(function (a) { return cleanActivity(kinds, { activity: a }); });
+    d.note = r.notes ? str(r.notes) : '';
+    d.status = 'done';
+  }).catch(function (e) { d.status = 'failed'; d.err = e.message || 'שגיאה'; }).then(function () { if (V.s === 'aiTrip') render(); });
+}
+function runDays() {
+  var todo = IMP.days.map(function (d, i) { return { d: d, i: i }; }).filter(function (x) { return x.d.status !== 'done'; });
+  IMP.stage = 'running'; IMP.cancel = false; render();
+  function pool(items, n) {
+    var k = 0;
+    function worker() {
+      if (IMP.cancel || V.s !== 'aiTrip' || k >= items.length) return Promise.resolve();
+      var x = items[k++]; return dayJob(x.d, x.i).then(worker);
+    }
+    var ws = []; for (var j = 0; j < n; j++) ws.push(worker());
+    return Promise.all(ws);
+  }
+  var first = todo.shift(), p = first ? dayJob(first.d, first.i) : Promise.resolve();
+  return p.then(function () { return pool(todo, 3); }).then(function () {
+    if (V.s !== 'aiTrip') return;
+    IMP.stage = IMP.cancel ? 'review' : 'review'; render();
+  });
+}
+function buildTrip() {
+  var T = IMP.trip, t = { id: uid(), name: T.name, mode: T.mode, start: T.start, end: T.end, desc: T.desc, prompt: '', notes: T.notes, days: [] };
+  IMP.days.forEach(function (d) {
+    var f = d.fields || { title: d.title, lodging: '', summary: '', important: '', tomorrow: '', blog: '' };
+    var day = { id: uid(), date: d.date || '', title: f.title, lodging: f.lodging, summary: f.summary, important: f.important, tomorrow: f.tomorrow, blog: f.blog, acts: [] };
+    (d.acts || []).forEach(function (a) { var o = Object.assign({ id: uid() }, a); day.acts.push(o); });
+    sortActs(day); t.days.push(day);
+  });
+  sortDays(t);
+  var ds = t.days.map(function (x) { return x.date; }).filter(Boolean);
+  if (!t.start && ds.length) t.start = ds[0];
+  if (!t.end && ds.length) t.end = ds[ds.length - 1];
+  return t;
+}
+function renderAiTrip() {
+  var I = IMP || { stage: 'input' };
+  if (I.stage === 'input') {
+    return bar('ייבוא טיול עם AI', true) + '<main class="wrap"><div class="card">' +
+      '<p class="sub" style="margin-top:0">צרף מסמך תכנון טיול (Word, PDF, תמונה או טקסט) או הדבק את הטקסט. ה-AI בונה ממנו טיול: ימים, פעילויות, לינה והערות. הטיול מומר יום אחר יום, ולפני ההוספה אתה רואה סיכום ומאשר.</p>' +
+      '<div class="field"><label for="ai-file">קובץ</label><input id="ai-file" type="file"></div>' +
+      '<div class="field"><label for="ai-in">או הדבק טקסט, ו/או הוראות נוספות (לא חובה)</label><textarea id="ai-in" data-nobind="1" style="min-height:8rem"></textarea></div>' +
+      '<div class="btns"><button class="btn primary grow" data-act="imp-run">המרה לטיול</button></div><p class="sub" id="ai-run-msg" role="status">' + esc(I.err || '') + '</p>' +
+      '<p class="sub">המסמך נשלח לספק ה-AI שהגדרת (' + esc((PROVIDERS[CFG.provider] || {}).name || '') + ') ומחויב בחשבון שלך. טיול של כשבועיים לוקח כמה דקות, ועולה בערך עשרות סנטים עד דולר, תלוי במודל.</p></div></main>';
+  }
+  var done = I.days.filter(function (d) { return d.status === 'done'; }).length, failed = I.days.filter(function (d) { return d.status === 'failed'; });
+  var acts = I.days.reduce(function (n, d) { return n + (d.acts ? d.acts.length : 0); }, 0);
+  var rows = I.days.map(function (d, i) {
+    var st = d.status === 'done' ? '✓ ' + d.acts.length + ' פעילויות' : d.status === 'failed' ? '✗ נכשל' : d.status === 'running' ? 'מעבד...' : 'ממתין';
+    return '<div class="row" style="padding:.35rem 0;border-bottom:1px solid var(--line)"><div class="grow"><b>' + (i + 1) + '.</b> ' + esc(d.date ? fmtShort(d.date) : '') + ' ' + esc((d.fields && d.fields.title) || d.title || '') +
+      (d.err ? '<div class="sub" style="margin:0">' + esc(d.err) + '</div>' : '') + '</div><div class="sub" style="margin:0">' + st + '</div></div>';
+  }).join('');
+  if (I.stage === 'running') {
+    return bar('ממיר את המסמך...', true) + '<main class="wrap"><div class="card"><p style="margin-top:0"><b>' + esc(I.trip.name) + '</b><br>הושלמו ' + done + ' מתוך ' + I.days.length + ' ימים.</p>' + rows +
+      '<div class="btns" style="margin-top:.75rem"><button class="btn" data-act="imp-cancel">עצירה</button></div></div></main>';
+  }
+  return bar('סיכום הייבוא', true) + '<main class="wrap"><div class="card">' +
+    '<div class="field"><label for="imp-name">שם הטיול</label><input id="imp-name" data-nobind="1" value="' + esc(I.trip.name) + '"></div>' +
+    '<p style="margin:.25rem 0"><b>נמצאו ' + I.days.length + ' ימים ו-' + acts + ' פעילויות.</b>' + (function () { var ds = I.days.map(function (x) { return x.date; }).filter(Boolean), a = I.trip.start || ds[0], b = I.trip.end || ds[ds.length - 1]; return a ? '<br>' + esc(fmtShort(a)) + ' – ' + esc(fmtShort(b || a)) : ''; })() + '</p>' +
+    (failed.length ? '<p class="sub" style="color:var(--danger)">' + (failed.length === 1 ? 'יום אחד לא הומר' : failed.length + ' ימים לא הומרו') + '. אפשר לנסות שוב, או להוסיף אותם ריקים.</p>' : '') +
+    ((I.notes || I.days.some(function (d) { return d.note; })) ? '<div class="card" style="margin:.5rem 0"><b>הערות מה-AI:</b><br>' + esc([I.notes].concat(I.days.map(function (d, i) { return d.note ? 'יום ' + (i + 1) + ': ' + d.note : ''; })).filter(Boolean).join('\n')).replace(/\n/g, '<br>') + '</div>' : '') +
+    rows + '<div class="btns" style="margin-top:.75rem">' + (failed.length ? '<button class="btn" data-act="imp-retry">נסה שוב לימים שנכשלו</button>' : '') +
+    '<button class="btn primary grow" data-act="imp-add">הוסף לאפליקציה</button></div></div></main>';
+}
+
 /* ---------- Screens ---------- */
 function xIcon() { return '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>'; }
 function checkIcon() { return '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>'; }
@@ -685,13 +807,13 @@ function renderHome() {
   if (DIR.h && DIR.perm !== 'granted' && DIR.pending) h += '<div class="card" style="margin-bottom:.75rem"><p class="sub" style="margin:0 0 .5rem">יש שינויים שעוד לא נכתבו לתיקיית getaway: נדרשת הרשאה.</p><button class="btn primary" data-act="dir-grant">מתן הרשאה</button></div>';
   if (CFG.mode === 'full') h += '<div class="card" style="margin-bottom:.75rem"><div class="row"><div class="grow"><div class="sub">' + (DRV.msg ? esc(DRV.msg) : (CFG.drive.last ? 'סונכרן לאחרונה: ' + fmtTs(CFG.drive.last) : 'עדיין לא סונכרן')) + '</div></div><button class="btn" data-act="drive-sync"' + (DRV.busy ? ' disabled' : '') + '>סנכרן עם Drive</button></div></div>';
   if (!S.trips.length) {
-    h += '<div class="empty"><p><b>עדיין אין טיולים</b></p><p>פותחים טיול, מוסיפים יום ופעילויות.</p><button class="btn primary" data-act="new-trip">' + plus() + ' טיול חדש</button></div>';
+    h += '<div class="empty"><p><b>עדיין אין טיולים</b></p><p>פותחים טיול, מוסיפים יום ופעילויות.</p><button class="btn primary" data-act="new-trip">' + plus() + ' טיול חדש</button>' + (aiReady() ? ' <button class="btn" data-act="imp-open">✦ ייבוא טיול עם AI</button>' : '') + '</div>';
   } else {
     h += '<div class="stack">' + S.trips.map(function (t) {
       return '<button class="card tap" data-act="open-trip" data-id="' + t.id + '"><div class="row"><div class="grow"><p class="title">' + esc(t.name || 'טיול ללא שם') + '</p>' +
         '<div class="sub">' + (t.start ? fmtDate(t.start) + (t.end ? ' – ' + fmtDate(t.end) : '') + ' · ' : '') + t.days.length + ' ימים</div></div>' +
         '<span class="pill">' + esc(MODES[t.mode]) + '</span></div></button>';
-    }).join('') + '</div><button class="btn primary fab" data-act="new-trip">' + plus() + ' טיול חדש</button>';
+    }).join('') + '</div>' + (aiReady() ? '<button class="btn fab ai" data-act="imp-open">✦ ייבוא טיול עם AI</button>' : '') + '<button class="btn primary fab" data-act="new-trip">' + plus() + ' טיול חדש</button>';
   }
   return h + '</main>';
 }
@@ -831,7 +953,7 @@ function renderSettings() {
     '<div class="field"><label for="add-file">טעינה מקובץ (JSON או טקסט)</label><input id="add-file" type="file"></div>' +
     '<div class="field"><label for="add-text">או הדבקת טקסט הטיול</label><textarea id="add-text" class="mono" data-nobind="1"></textarea></div>' +
     '<div class="btns"><button class="btn primary" data-act="add-trip-text">הוספת טיול מהטקסט</button></div><p class="sub" id="add-msg" role="status"></p></div>';
-  h += '<p class="sub" style="text-align:center">לטיול יצאנו · גרסה 2.2.0</p><h2 class="sec">גיבוי</h2><div class="card"><p class="sub" style="margin-top:0">הנתונים נשמרים בדפדפן הזה בלבד. כדי לגבות או להעביר למכשיר אחר, העתק את הטקסט ושמור אותו, או הדבק גיבוי ולחץ ייבוא.</p>' +
+  h += '<p class="sub" style="text-align:center">לטיול יצאנו · גרסה 2.3.0</p><h2 class="sec">גיבוי</h2><div class="card"><p class="sub" style="margin-top:0">הנתונים נשמרים בדפדפן הזה בלבד. כדי לגבות או להעביר למכשיר אחר, העתק את הטקסט ושמור אותו, או הדבק גיבוי ולחץ ייבוא.</p>' +
     '<div class="field"><label for="backup">נתוני הגיבוי</label><textarea id="backup" class="mono" data-nobind="1">' + esc(JSON.stringify(S)) + '</textarea></div>' +
     '<div class="btns"><button class="btn" data-act="copy-backup">העתקה</button><button class="btn danger" data-act="import-backup">ייבוא מהטקסט (מחליף הכל)</button></div><p class="sub" id="backup-msg" role="status"></p></div>';
   return h + '</main>';
@@ -849,7 +971,7 @@ function confirmBox(text, ok) {
 /* ---------- Render ---------- */
 var stack = [];
 function render() {
-  var fn = { home: renderHome, trip: renderTrip, tripForm: renderTripForm, day: renderDay, dayForm: renderDayForm, act: renderAct, actForm: renderActForm, settings: renderSettings, welcome: renderWelcome, aiAct: renderAiAct }[V.s];
+  var fn = { home: renderHome, trip: renderTrip, tripForm: renderTripForm, day: renderDay, dayForm: renderDayForm, act: renderAct, actForm: renderActForm, settings: renderSettings, welcome: renderWelcome, aiAct: renderAiAct, aiTrip: renderAiTrip }[V.s];
   document.getElementById('app').innerHTML = fn();
   if (FORMS[V.s] && V.snap === undefined) V.snap = JSON.stringify(collect());
   syncHistory();
@@ -904,6 +1026,31 @@ function sanitize() {
 var pendingImport = null, aiFile = null;
 var A = {
   'back': requestBack,
+  'imp-open': function () { IMP = { stage: 'input' }; aiFile = null; go({ s: 'aiTrip' }); },
+  'imp-cancel': function () { IMP.cancel = true; IMP.days.forEach(function (d) { if (d.status === 'running' || d.status === 'pending') { d.status = 'failed'; d.err = 'הופסק'; } }); IMP.stage = 'review'; render(); },
+  'imp-retry': function () { IMP.days.forEach(function (d) { if (d.status === 'failed') d.status = 'pending'; }); runDays(); },
+  'imp-add': function () {
+    var nm = document.getElementById('imp-name'); if (nm && nm.value.trim()) IMP.trip.name = nm.value.trim();
+    var t = buildTrip(); S.trips.unshift(t); save();
+    IMP = null; stack = [{ s: 'home' }]; V = { s: 'trip', tripId: t.id }; render(); window.scrollTo(0, 0);
+  },
+  'imp-run': function () {
+    var msg = document.getElementById('ai-run-msg'), txt = document.getElementById('ai-in').value.trim();
+    if (!txt && !aiFile) { msg.textContent = 'צרף קובץ או הדבק טקסט.'; return; }
+    var btn = document.querySelector('[data-act="imp-run"]'); btn.disabled = true; msg.textContent = 'קורא את המסמך ובונה את מבנה הטיול...';
+    (aiFile ? readAttachment(aiFile) : Promise.resolve(null)).then(function (att) {
+      var userText = att ? txt : '';
+      IMP = { stage: 'input', userText: userText, src: srcPartsFrom(att, txt) };
+      return callJson(outlinePrompt(), IMP.src.concat([{ kind: 'text', text: 'Produce the trip outline now.' + (userText ? '\nExtra instructions from the user: ' + userText : '') }]), 8000);
+    }).then(function (r) {
+      var T = r.trip || {}, days = Array.isArray(r.days) ? r.days : [];
+      if (!days.length) throw new Error('לא זוהו ימים במסמך. בדוק שהמסמך הוא תכנון טיול, או הוסף הוראות.');
+      IMP.trip = { name: str(T.name) || 'טיול חדש', mode: days.length > 1 ? 'abroad' : (T.mode === 'domestic' ? 'domestic' : 'abroad'), start: dateOk(T.start), end: dateOk(T.end), desc: str(T.desc), notes: str(T.notes) };
+      IMP.notes = str(r.notes);
+      IMP.days = days.map(function (d) { return { date: dateOk(d.date), title: str(d.title), hint: str(d.hint), status: 'pending', acts: null, fields: null, err: '', note: '' }; });
+      return runDays();
+    }).catch(function (e) { var m = e.message || 'שגיאה'; IMP = { stage: 'input', err: m }; if (V.s === 'aiTrip') render(); });
+  },
   'drive-sync': driveSync,
   'drive-keep-local': function () { resolveConflict('local'); },
   'drive-keep-remote': function () { resolveConflict('remote'); },
