@@ -214,12 +214,13 @@ function collect() {
 
 /* ---------- Device settings (mode + AI). Kept apart from trip data so keys never appear in backups ---------- */
 var CFG_KEY = 'getaway.cfg';
-var CFG = { done: false, mode: 'local', provider: 'none', keys: {}, models: {}, lists: {} };
+var CFG = { done: false, mode: 'local', provider: 'none', keys: {}, models: {}, lists: {}, gclient: '', drive: {} };
 var cfgMem = null;
 function cfgLoad() {
   var raw = null;
   try { raw = localStorage.getItem(CFG_KEY); } catch (e) { raw = cfgMem; }
   if (raw) { try { CFG = Object.assign(CFG, JSON.parse(raw)); } catch (e) {} }
+  CFG.drive = Object.assign({ rootId: '', map: {}, deleted: {}, last: 0 }, CFG.drive);
 }
 function cfgSave() {
   var raw = JSON.stringify(CFG);
@@ -485,6 +486,162 @@ function cleanActivity(t, r) {
   return o;
 }
 
+
+/* ---------- Google Drive sync (Google Identity Services token flow, drive.file scope) ---------- */
+var GSCOPE = 'https://www.googleapis.com/auth/drive.file';
+var DEFAULT_GCLIENT = '1093276110628-1a27h7lhduuq7l7evsa2tafrvq6j58f8.apps.googleusercontent.com';
+var GT = { token: '', exp: 0 }, DRV = { busy: false, msg: '' }, gsiP = null, pendingSync = null;
+function gclient() { return CFG.gclient || DEFAULT_GCLIENT; }
+function fmtTs(ts) { if (!ts) return '—'; var d = new Date(ts); return ('0' + d.getDate()).slice(-2) + '/' + ('0' + (d.getMonth() + 1)).slice(-2) + ' ' + hhmm(ts); }
+function loadGsi() {
+  if (window.google && google.accounts && google.accounts.oauth2) return Promise.resolve();
+  if (gsiP) return gsiP;
+  gsiP = new Promise(function (res, rej) {
+    var sc = document.createElement('script'); sc.src = 'https://accounts.google.com/gsi/client'; sc.async = true;
+    sc.onload = res; sc.onerror = function () { gsiP = null; rej(new Error('לא ניתן לטעון את שירות ההתחברות של גוגל. בדוק חיבור לרשת.')); };
+    document.head.appendChild(sc);
+  });
+  return gsiP;
+}
+function gToken() {
+  if (GT.token && Date.now() < GT.exp - 60000) return Promise.resolve(GT.token);
+  return loadGsi().then(function () {
+    return new Promise(function (res, rej) {
+      var tc = google.accounts.oauth2.initTokenClient({
+        client_id: gclient(), scope: GSCOPE,
+        callback: function (r) {
+          if (r.error) { rej(new Error('ההתחברות נכשלה: ' + (r.error_description || r.error))); return; }
+          if (!google.accounts.oauth2.hasGrantedAllScopes(r, GSCOPE)) { rej(new Error('לא ניתנה הרשאה לקבצי Drive של האפליקציה.')); return; }
+          GT.token = r.access_token; GT.exp = Date.now() + (r.expires_in || 3600) * 1000; res(GT.token);
+        },
+        error_callback: function (er) { rej(new Error('חלון ההתחברות נסגר או נחסם (' + ((er && er.type) || '') + ').')); }
+      });
+      tc.requestAccessToken();
+    });
+  });
+}
+function dFetch(path, opt, tok) {
+  opt = opt || {}; opt.headers = Object.assign({ Authorization: 'Bearer ' + tok }, opt.headers || {});
+  return fetch('https://www.googleapis.com' + path, opt).then(function (r) {
+    if (r.status === 401) { GT.token = ''; throw new Error('פג תוקף ההתחברות. לחץ סנכרון שוב.'); }
+    if (!r.ok) return r.text().then(function (t) { throw new Error('שגיאת Drive (' + r.status + ')' + (t ? ': ' + t.slice(0, 140) : '')); });
+    return opt.raw ? r.text() : r.json();
+  }, function () { throw new Error('אין חיבור לרשת.'); });
+}
+function dJson(path, method, body, tok) { return dFetch(path, { method: method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }, tok); }
+function multipart(meta, body) {
+  var b = 'gtb' + Math.random().toString(36).slice(2);
+  return { type: 'multipart/related; boundary=' + b, data: '--' + b + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + JSON.stringify(meta) + '\r\n--' + b + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + body + '\r\n--' + b + '--' };
+}
+function ensureRoot(tok) {
+  var q = encodeURIComponent("name='getaway' and mimeType='application/vnd.google-apps.folder' and trashed=false");
+  return dFetch('/drive/v3/files?q=' + q + '&fields=files(id)&pageSize=10', {}, tok).then(function (j) {
+    if (j.files && j.files.length) return j.files[0].id;
+    return dJson('/drive/v3/files?fields=id', 'POST', { name: 'getaway', mimeType: 'application/vnd.google-apps.folder' }, tok).then(function (f) { return f.id; });
+  }).then(function (id) { CFG.drive.rootId = id; cfgSave(); return id; });
+}
+function listRemote(tok) {
+  var q = encodeURIComponent("name='trip.json' and trashed=false");
+  return dFetch('/drive/v3/files?q=' + q + '&fields=files(id,parents,appProperties)&pageSize=1000', {}, tok).then(function (j) {
+    return (j.files || []).filter(function (f) { return f.appProperties && f.appProperties.tripId; }).map(function (f) {
+      return { fileId: f.id, folderId: (f.parents || [])[0], tripId: f.appProperties.tripId, updated: Number(f.appProperties.updated) || 0 };
+    });
+  });
+}
+function upload(tok, t, r) {
+  var props = { tripId: t.id, updated: String(t.updated) }, body = JSON.stringify(t, null, 2);
+  function setBase(fileId, folderId) { CFG.drive.map[t.id] = { fileId: fileId, folderId: folderId, local: t.updated, remote: t.updated }; cfgSave(); }
+  if (r) {
+    var m = multipart({ appProperties: props }, body);
+    return dFetch('/upload/drive/v3/files/' + r.fileId + '?uploadType=multipart&fields=id', { method: 'PATCH', headers: { 'content-type': m.type }, body: m.data }, tok).then(function () { setBase(r.fileId, r.folderId); });
+  }
+  return ensureRootCached(tok).then(function (root) {
+    return dJson('/drive/v3/files?fields=id', 'POST', { name: t.folder, mimeType: 'application/vnd.google-apps.folder', parents: [root] }, tok);
+  }).then(function (folder) {
+    var m = multipart({ name: 'trip.json', parents: [folder.id], mimeType: 'application/json', appProperties: props }, body);
+    return dFetch('/upload/drive/v3/files?uploadType=multipart&fields=id', { method: 'POST', headers: { 'content-type': m.type }, body: m.data }, tok).then(function (f) { setBase(f.id, folder.id); });
+  });
+}
+var rootCache = '';
+function ensureRootCached(tok) { return rootCache ? Promise.resolve(rootCache) : ensureRoot(tok).then(function (id) { rootCache = id; return id; }); }
+function applyRemote(tok, r) {
+  return dFetch('/drive/v3/files/' + r.fileId + '?alt=media', { raw: true }, tok).then(function (txt) {
+    var t = JSON.parse(txt); if (!t || !t.id || !Array.isArray(t.days)) throw new Error('קובץ trip.json ב-Drive אינו תקין.');
+    var i = -1; S.trips.forEach(function (x, k) { if (x.id === t.id) i = k; });
+    if (i >= 0) { t.folder = S.trips[i].folder || t.folder; S.trips[i] = t; } else S.trips.unshift(t);
+    t.updated = r.updated || t.updated || Date.now(); HASH[t.id] = tripHash(t);
+    save();
+    CFG.drive.map[t.id] = { fileId: r.fileId, folderId: r.folderId, local: t.updated, remote: r.updated }; cfgSave();
+  });
+}
+function planSync(remote) {
+  var plan = { up: [], down: [], conflict: [], trash: [], same: 0 }, rm = {};
+  remote.forEach(function (r) { rm[r.tripId] = r; });
+  S.trips.forEach(function (t) {
+    var r = rm[t.id], b = CFG.drive.map[t.id];
+    if (!r) { plan.up.push({ t: t }); return; }
+    if (t.updated === r.updated) { CFG.drive.map[t.id] = { fileId: r.fileId, folderId: r.folderId, local: t.updated, remote: r.updated }; plan.same++; return; }
+    var lc = !b || b.local !== t.updated, rc = !b || b.remote !== r.updated;
+    if (lc && !rc) plan.up.push({ t: t, r: r }); else if (!lc && rc) plan.down.push({ r: r }); else plan.conflict.push({ t: t, r: r });
+  });
+  remote.forEach(function (r) {
+    if (S.trips.some(function (t) { return t.id === r.tripId; })) return;
+    if (CFG.drive.deleted[r.tripId]) plan.trash.push({ r: r }); else plan.down.push({ r: r });
+  });
+  cfgSave();
+  return plan;
+}
+function runPlan(tok, plan) {
+  var n = { up: 0, down: 0, trash: 0 };
+  var jobs = [];
+  plan.up.forEach(function (x) { jobs.push(function () { return upload(tok, x.t, x.r).then(function () { n.up++; }); }); });
+  plan.down.forEach(function (x) { jobs.push(function () { return applyRemote(tok, x.r).then(function () { n.down++; }); }); });
+  plan.trash.forEach(function (x) {
+    jobs.push(function () { return dJson('/drive/v3/files/' + x.r.folderId + '?fields=id', 'PATCH', { trashed: true }, tok).then(function () { delete CFG.drive.deleted[x.r.tripId]; delete CFG.drive.map[x.r.tripId]; cfgSave(); n.trash++; }); });
+  });
+  return jobs.reduce(function (p, j) { return p.then(j); }, Promise.resolve()).then(function () {
+    CFG.drive.last = Date.now(); cfgSave();
+    DRV.msg = 'הסנכרון הסתיים: הועלו ' + n.up + ', הורדו ' + n.down + ', ללא שינוי ' + plan.same + (n.trash ? ', הועברו לאשפה ב-Drive ' + n.trash : '') + (plan.skipped ? ', דולגו ' + plan.skipped : '') + '.';
+  });
+}
+function driveSync() {
+  if (DRV.busy) { if (pendingSync) askConflict(); return; }
+  DRV.busy = true; DRV.msg = 'מתחבר...'; refreshDrive();
+  var tokP = gToken();
+  tokP.then(function (tok) {
+    DRV.msg = 'מסנכרן...'; refreshDrive();
+    return ensureRootCached(tok).then(function () { return listRemote(tok); }).then(function (remote) {
+      var plan = planSync(remote); plan.skipped = 0;
+      if (plan.conflict.length) { pendingSync = { tok: tok, plan: plan }; askConflict(); return; }
+      return runPlan(tok, plan);
+    });
+  }).catch(function (e) { DRV.msg = e.message || 'הסנכרון נכשל.'; }).then(function () { if (!pendingSync) DRV.busy = false; refreshDrive(); });
+}
+function askConflict() {
+  var c = pendingSync.plan.conflict[0];
+  showModal('<h3>קונפליקט בטיול "' + esc(c.t.name) + '"</h3><p>הטיול שונה גם במכשיר הזה וגם ב-Drive מאז הסנכרון האחרון.<br>במכשיר: ' + fmtTs(c.t.updated) + '<br>ב-Drive: ' + fmtTs(c.r.updated) + '<br>הגרסה שלא תיבחר תידרס (ב-Drive נשמרת היסטוריית גרסאות של הקובץ).</p>' +
+    '<div class="btns" style="flex-direction:column"><button class="btn primary" data-act="drive-keep-local">שמור את גרסת המכשיר</button><button class="btn" data-act="drive-keep-remote">טען את גרסת Drive</button><button class="btn" data-act="drive-skip">דלג על הטיול הזה</button></div>');
+}
+function resolveConflict(how) {
+  var ps = pendingSync; if (!ps) return;
+  closeModal();
+  var c = ps.plan.conflict.shift();
+  if (how === 'local') ps.plan.up.push({ t: c.t, r: c.r }); else if (how === 'remote') ps.plan.down.push({ r: c.r }); else ps.plan.skipped++;
+  if (ps.plan.conflict.length) { askConflict(); return; }
+  pendingSync = null;
+  runPlan(ps.tok, ps.plan).catch(function (e) { DRV.msg = e.message || 'הסנכרון נכשל.'; }).then(function () { DRV.busy = false; refreshDrive(); });
+}
+function driveBoxHtml() {
+  if (CFG.mode !== 'full') return '<p class="sub" style="margin-top:0">לסנכרון בין מכשירים דרך Google Drive, עבור לסוג התקנה "מלאה (גוגל)".</p>';
+  return '<p class="sub" style="margin-top:0">הטיולים נשמרים ב-Drive שלך בתיקייה getaway, קובץ trip.json לכל טיול. האפליקציה רואה רק קבצים שהיא יצרה. הסנכרון ידני: הרץ אותו בסוף כל עדכון.' + (CFG.drive.last ? '<br>סונכרן לאחרונה: ' + fmtTs(CFG.drive.last) : '') + '</p>' +
+    '<div class="btns"><button class="btn primary" data-act="drive-sync"' + (DRV.busy ? ' disabled' : '') + '>סנכרן עכשיו</button></div><p class="sub" id="drive-msg" role="status">' + esc(DRV.msg) + '</p>' +
+    '<details><summary class="sub">מתקדם: Client ID של גוגל</summary><div class="field" style="margin-top:.5rem"><input id="g-client" spellcheck="false" value="' + esc(CFG.gclient || '') + '" placeholder="' + esc(DEFAULT_GCLIENT) + '"></div><p class="sub">ריק = ברירת המחדל של האפליקציה.</p></details>';
+}
+function refreshDrive() {
+  var el = document.getElementById('drive-box'); if (el) el.innerHTML = driveBoxHtml();
+  if (V.s === 'home') render();
+}
+
 /* ---------- Screens ---------- */
 function bar(title, back, extra) {
   return '<header class="bar">' +
@@ -515,6 +672,7 @@ function renderAiAct() {
 function renderHome() {
   var h = bar('לטיול יצאנו', false) + '<main class="wrap">';
   if (DIR.h && DIR.perm !== 'granted' && DIR.pending) h += '<div class="card" style="margin-bottom:.75rem"><p class="sub" style="margin:0 0 .5rem">יש שינויים שעוד לא נכתבו לתיקיית getaway: נדרשת הרשאה.</p><button class="btn primary" data-act="dir-grant">מתן הרשאה</button></div>';
+  if (CFG.mode === 'full') h += '<div class="card" style="margin-bottom:.75rem"><div class="row"><div class="grow"><div class="sub">' + (DRV.msg ? esc(DRV.msg) : (CFG.drive.last ? 'סונכרן לאחרונה: ' + fmtTs(CFG.drive.last) : 'עדיין לא סונכרן')) + '</div></div><button class="btn" data-act="drive-sync"' + (DRV.busy ? ' disabled' : '') + '>סנכרן עם Drive</button></div></div>';
   if (!S.trips.length) {
     h += '<div class="empty"><p><b>עדיין אין טיולים</b></p><p>פותחים טיול, מוסיפים יום ופעילויות.</p><button class="btn primary" data-act="new-trip">' + plus() + ' טיול חדש</button></div>';
   } else {
@@ -656,12 +814,13 @@ function renderSettings() {
   h += '<h2 class="sec">התקנה וחיבור AI</h2><div class="card"><div class="field"><label>סוג התקנה</label><div class="seg">' +
     [['local', 'מקומית'], ['full', 'מלאה (גוגל)']].map(function (o) { return '<button class="btn" data-act="set-mode" data-v="' + o[0] + '" aria-pressed="' + (CFG.mode === o[0]) + '">' + o[1] + '</button>'; }).join('') +
     '</div>' + (CFG.mode === 'full' ? '<p class="sub">ההתחברות לגוגל והסנכרון יתווספו בשלב מאוחר.</p>' : '') + '</div>' + aiBox() + '</div>';
+  h += '<h2 class="sec">סנכרון Google Drive</h2><div class="card" id="drive-box">' + driveBoxHtml() + '</div>';
   h += '<h2 class="sec">ספריית getaway (תיקייה בטלפון)</h2><div class="card" id="dir-box">' + dirBoxHtml() + '</div>';
   h += '<h2 class="sec">הוספת טיול</h2><div class="card"><p class="sub" style="margin-top:0">מוסיף טיול מטקסט (או מקובץ JSON) לצד הטיולים הקיימים, בלי למחוק אותם.</p>' +
     '<div class="field"><label for="add-file">טעינה מקובץ (JSON או טקסט)</label><input id="add-file" type="file"></div>' +
     '<div class="field"><label for="add-text">או הדבקת טקסט הטיול</label><textarea id="add-text" class="mono" data-nobind="1"></textarea></div>' +
     '<div class="btns"><button class="btn primary" data-act="add-trip-text">הוספת טיול מהטקסט</button></div><p class="sub" id="add-msg" role="status"></p></div>';
-  h += '<p class="sub" style="text-align:center">לטיול יצאנו · גרסה 2.0.9</p><h2 class="sec">גיבוי</h2><div class="card"><p class="sub" style="margin-top:0">הנתונים נשמרים בדפדפן הזה בלבד. כדי לגבות או להעביר למכשיר אחר, העתק את הטקסט ושמור אותו, או הדבק גיבוי ולחץ ייבוא.</p>' +
+  h += '<p class="sub" style="text-align:center">לטיול יצאנו · גרסה 2.1.0</p><h2 class="sec">גיבוי</h2><div class="card"><p class="sub" style="margin-top:0">הנתונים נשמרים בדפדפן הזה בלבד. כדי לגבות או להעביר למכשיר אחר, העתק את הטקסט ושמור אותו, או הדבק גיבוי ולחץ ייבוא.</p>' +
     '<div class="field"><label for="backup">נתוני הגיבוי</label><textarea id="backup" class="mono" data-nobind="1">' + esc(JSON.stringify(S)) + '</textarea></div>' +
     '<div class="btns"><button class="btn" data-act="copy-backup">העתקה</button><button class="btn danger" data-act="import-backup">ייבוא מהטקסט (מחליף הכל)</button></div><p class="sub" id="backup-msg" role="status"></p></div>';
   return h + '</main>';
@@ -734,6 +893,10 @@ function sanitize() {
 var pendingImport = null, aiFile = null;
 var A = {
   'back': requestBack,
+  'drive-sync': driveSync,
+  'drive-keep-local': function () { resolveConflict('local'); },
+  'drive-keep-remote': function () { resolveConflict('remote'); },
+  'drive-skip': function () { resolveConflict('skip'); },
   'ai-act': function () { go({ s: 'aiAct', tripId: V.tripId, dayId: V.dayId }); },
   'ai-run': function () {
     var t = trip(V.tripId), d = day(t, V.dayId), msg = document.getElementById('ai-run-msg'), txt = document.getElementById('ai-in').value.trim();
@@ -790,7 +953,7 @@ var A = {
     var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(S, null, 2)], { type: 'application/json' }));
     a.download = 'getaway-backup.json'; document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   },
-  'set-mode': function (el) { CFG.mode = el.dataset.v; cfgSave(); render(); },
+  'set-mode': function (el) { CFG.mode = el.dataset.v; cfgSave(); if (CFG.mode === 'full') loadGsi().catch(function () {}); render(); },
   'welcome-done': function () { CFG.done = true; cfgSave(); stack = []; V = { s: 'home' }; render(); },
   'ai-test': function () {
     var pv = CFG.provider, key = document.getElementById('ai-key').value.trim(), msg = document.getElementById('ai-msg');
@@ -824,7 +987,7 @@ var A = {
     }
     window.scrollTo(0, 0);
   },
-  'del-trip': function () { var id = V.tripId; confirmBox('למחוק את הטיול ואת כל הימים והפעילויות שבו?', function () { S.trips = S.trips.filter(function (t) { return t.id !== id; }); save(); stack = []; V = { s: 'home' }; render(); }); },
+  'del-trip': function () { var id = V.tripId; confirmBox('למחוק את הטיול ואת כל הימים והפעילויות שבו?', function () { S.trips = S.trips.filter(function (t) { return t.id !== id; }); if (CFG.drive.map[id]) { CFG.drive.deleted[id] = 1; cfgSave(); } save(); stack = []; V = { s: 'home' }; render(); }); },
 
   'new-day': function () {
     var t = trip(V.tripId), date = t.days.length ? addDays(t.days[t.days.length - 1].date || today(), 1) : (t.start || today());
@@ -920,6 +1083,7 @@ document.addEventListener('click', function (e) {
 });
 /* changing the activity type re-renders the form so the type's fields appear */
 document.addEventListener('change', function (e) {
+  if (e.target.id === 'g-client') { CFG.gclient = e.target.value.trim(); GT.token = ''; cfgSave(); return; }
   if (e.target.id === 'ai-file') { aiFile = (e.target.files && e.target.files[0]) || null; return; }
   if (e.target.id === 'ai-provider') { CFG.provider = e.target.value; cfgSave(); render(); return; }
   if (e.target.id === 'ai-key') { CFG.keys[CFG.provider] = e.target.value.trim(); cfgSave(); return; }
@@ -952,6 +1116,7 @@ applySettings();
 if (!CFG.done) V = { s: 'welcome' };
 render();
 dirInit();
+if (CFG.mode === 'full') loadGsi().catch(function () {});
 
 /* ---------- PWA ---------- */
 if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
