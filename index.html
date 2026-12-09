@@ -65,6 +65,7 @@ a{color:var(--accent)}
 .btn.danger{color:var(--danger)}
 .btn.block{width:100%}
 .btns{display:flex;flex-wrap:wrap;gap:.5rem}
+.fab.ai{bottom:calc(4.6rem + env(safe-area-inset-bottom));background:var(--surface)}
 .fab{position:fixed;inset-inline-start:1rem;bottom:calc(1rem + env(safe-area-inset-bottom));z-index:6;box-shadow:0 6px 18px rgba(0,0,0,.25);border-radius:99px;min-height:52px;padding-inline:1.4rem}
 
 h2.sec{font-size:.85rem;color:var(--muted);font-weight:700;margin:1.2rem 0 .5rem;letter-spacing:.02em}
@@ -352,6 +353,135 @@ function dirInit() {
   idbGet('dir').then(function (h) { if (!h) return; DIR.h = h; return dirPerm(false).then(function (p) { if (p === 'granted') scheduleMirror(); refreshDirBox(); }); }).catch(function () {});
 }
 
+
+/* ---------- AI: file reading + provider calls ---------- */
+function b64(buf) { var b = new Uint8Array(buf), s = '', i; for (i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(s); }
+function inflateRaw(u8) {
+  var ds = new DecompressionStream('deflate-raw'), w = ds.writable.getWriter();
+  w.write(u8); w.close();
+  return new Response(ds.readable).arrayBuffer();
+}
+/* minimal .zip reader: resolves to {entryName: text} for the wanted entries */
+function zipText(buf, wanted) {
+  var v = new DataView(buf), u8 = new Uint8Array(buf), i, eocd = -1, dec = new TextDecoder('utf-8'), out = {};
+  for (i = buf.byteLength - 22; i >= 0 && i > buf.byteLength - 70000; i--) if (v.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) return Promise.reject(new Error('קובץ ה-Word אינו תקין.'));
+  var n = v.getUint16(eocd + 10, true), p = v.getUint32(eocd + 16, true), jobs = [];
+  for (i = 0; i < n; i++) {
+    var meth = v.getUint16(p + 10, true), csz = v.getUint32(p + 20, true), nl = v.getUint16(p + 28, true), el = v.getUint16(p + 30, true), cl = v.getUint16(p + 32, true), lo = v.getUint32(p + 42, true);
+    var name = dec.decode(u8.subarray(p + 46, p + 46 + nl));
+    if (wanted.indexOf(name) >= 0) {
+      var ds = lo + 30 + v.getUint16(lo + 26, true) + v.getUint16(lo + 28, true), data = u8.subarray(ds, ds + csz);
+      jobs.push((function (nm, m, d) { return (m === 0 ? Promise.resolve(d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength)) : inflateRaw(d)).then(function (ab) { out[nm] = dec.decode(ab); }); })(name, meth, data));
+    }
+    p += 46 + nl + el + cl;
+  }
+  return Promise.all(jobs).then(function () { return out; });
+}
+function xmlText(x) {
+  return x.replace(/<\/w:p>/g, '\n').replace(/<w:tab\/>/g, '\t').replace(/<w:br[^>]*\/>/g, '\n').replace(/<[^>]+>/g, '')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&').replace(/\n{3,}/g, '\n\n').trim();
+}
+function docxToText(buf) {
+  return zipText(buf, ['word/document.xml', 'word/_rels/document.xml.rels']).then(function (z) {
+    var doc = z['word/document.xml'] || '', rels = {}, m, re = /<Relationship [^>]*>/g, rel = z['word/_rels/document.xml.rels'] || '';
+    while ((m = re.exec(rel))) {
+      var id = /Id="([^"]+)"/.exec(m[0]), tg = /Target="([^"]+)"/.exec(m[0]);
+      if (id && tg && /hyperlink/.test(m[0])) rels[id[1]] = tg[1].replace(/&amp;/g, '&');
+    }
+    doc = doc.replace(/<w:hyperlink [^>]*r:id="([^"]+)"[^>]*>([\s\S]*?)<\/w:hyperlink>/g, function (all, id, inner) { return inner + (rels[id] ? '<w:t xml:space="preserve"> [' + rels[id].replace(/</g, '') + '] </w:t>' : ''); });
+    return xmlText(doc);
+  });
+}
+/* returns Promise<{kind:'text',text} | {kind:'pdf'|'image', b64, mime}> */
+function readAttachment(f) {
+  if (f.size > 12 * 1024 * 1024) return Promise.reject(new Error('הקובץ גדול מדי (מעל 12MB).'));
+  var n = f.name.toLowerCase();
+  if (/\.docx$/.test(n)) return f.arrayBuffer().then(docxToText).then(function (t) { return { kind: 'text', text: t }; });
+  if (/\.pdf$/.test(n) || f.type === 'application/pdf') return f.arrayBuffer().then(function (b) { return { kind: 'pdf', b64: b64(b), mime: 'application/pdf' }; });
+  if (/^image\//.test(f.type) || /\.(png|jpe?g|webp|gif)$/.test(n)) return f.arrayBuffer().then(function (b) { return { kind: 'image', b64: b64(b), mime: f.type || 'image/jpeg' }; });
+  if (/\.(txt|csv|json|md|html?|eml)$/.test(n) || /^text\//.test(f.type)) return f.text().then(function (t) { return { kind: 'text', text: t }; });
+  return Promise.reject(new Error('סוג הקובץ לא נתמך. נתמכים: Word (docx), PDF, תמונה וטקסט.'));
+}
+function apiErr(r, body) {
+  var m = body && body.error && (body.error.message || body.error);
+  if (r.status === 401 || r.status === 403) return new Error('המפתח נדחה (קוד ' + r.status + '). בדוק את החיבור בהגדרות.');
+  if (r.status === 429) return new Error('הספק מגביל קצב או שנגמר הקרדיט (קוד 429). ' + (typeof m === 'string' ? m : ''));
+  return new Error('שגיאת ספק (קוד ' + r.status + ')' + (typeof m === 'string' ? ': ' + m : '.'));
+}
+function postJson(url, headers, body) {
+  headers['content-type'] = 'application/json';
+  return fetch(url, { method: 'POST', headers: headers, body: JSON.stringify(body) }).then(function (r) {
+    return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw apiErr(r, j); return j; });
+  }, function () { throw new Error('אין חיבור לספק. בדוק רשת, או שהספק חוסם קריאות מדפדפן.'); });
+}
+/* parts: [{kind:'text',text}|{kind:'pdf'|'image',b64,mime}] -> Promise<string> */
+function aiCall(system, parts, maxTokens) {
+  var pv = CFG.provider, key = CFG.keys[pv], model = CFG.models[pv] || (PROVIDERS[pv] && PROVIDERS[pv].def);
+  if (!key || !model) return Promise.reject(new Error('חסר מפתח או מודל. הגדר בהגדרות ← התקנה וחיבור AI.'));
+  var hasBin = parts.some(function (x) { return x.kind !== 'text'; });
+  if (pv === 'claude') {
+    var content = parts.map(function (x) {
+      if (x.kind === 'text') return { type: 'text', text: x.text };
+      return { type: x.kind === 'pdf' ? 'document' : 'image', source: { type: 'base64', media_type: x.mime, data: x.b64 } };
+    });
+    return postJson('https://api.anthropic.com/v1/messages', { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
+      { model: model, max_tokens: maxTokens || 4096, system: system, messages: [{ role: 'user', content: content }] })
+      .then(function (j) { return (j.content || []).filter(function (c) { return c.type === 'text'; }).map(function (c) { return c.text; }).join(''); });
+  }
+  if (hasBin && pv === 'grok') return Promise.reject(new Error('ב-Grok נתמך טקסט ו-Word בלבד. ל-PDF ולתמונות השתמש ב-Claude, ChatGPT או Gemini.'));
+  if (pv === 'gemini') {
+    var gp = parts.map(function (x) { return x.kind === 'text' ? { text: x.text } : { inlineData: { mimeType: x.mime, data: x.b64 } }; });
+    return postJson('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(key), {},
+      { systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: gp }] })
+      .then(function (j) { var c = j.candidates && j.candidates[0]; return c && c.content ? c.content.parts.map(function (x) { return x.text || ''; }).join('') : ''; });
+  }
+  var oc = parts.map(function (x) {
+    if (x.kind === 'text') return { type: 'text', text: x.text };
+    if (x.kind === 'pdf') return { type: 'file', file: { filename: 'file.pdf', file_data: 'data:application/pdf;base64,' + x.b64 } };
+    return { type: 'image_url', image_url: { url: 'data:' + x.mime + ';base64,' + x.b64 } };
+  });
+  return postJson(pv === 'grok' ? 'https://api.x.ai/v1/chat/completions' : 'https://api.openai.com/v1/chat/completions', { Authorization: 'Bearer ' + key },
+    { model: model, messages: [{ role: 'system', content: system }, { role: 'user', content: oc }] })
+    .then(function (j) { return j.choices && j.choices[0] ? j.choices[0].message.content : ''; });
+}
+function parseJsonReply(txt) {
+  var a = txt.indexOf('{'), b = txt.lastIndexOf('}');
+  if (a < 0 || b <= a) throw new Error('ה-AI לא החזיר תשובה מובנית. נסה שוב או נסח את ההוראה אחרת.');
+  try { return JSON.parse(txt.slice(a, b + 1)); } catch (e) { throw new Error('התשובה של ה-AI לא הייתה JSON תקין. נסה שוב.'); }
+}
+
+/* ---------- AI activity ---------- */
+var BASE_FIELDS = ['name', 'type', 'start', 'end', 'location', 'status', 'travel', 'info', 'directions', 'todo', 'details', 'alt', 'link', 'cost', 'booking', 'secret', 'pay', 'cancel'];
+function activityPrompt(t, d) {
+  var kinds = typesFor(t), today = new Date().toISOString().slice(0, 10);
+  return 'You extract ONE trip activity from the user\'s text or document for a travel-planning app.\n' +
+    'Reply with a single JSON object and nothing else (no markdown fences):\n' +
+    '{"date":"YYYY-MM-DD or empty string","activity":{...},"notes":"short remarks in Hebrew"}\n\n' +
+    'activity fields (all strings): name (short Hebrew title), type (exactly one of: ' + kinds.join(', ') + '), start and end ("HH:MM" 24-hour, or empty), location (address or place name), ' +
+    'status ("booked" if the source is a confirmation or booking, otherwise "planned"), travel, info, directions, todo, details, alt, link, cost, booking (confirmation/reservation number), secret (PIN or access code), ' +
+    'pay (exactly one of: ' + PAY.filter(Boolean).join(', ') + ', or empty), cancel (cancellation terms).\n' +
+    'Extra fields by type:\n' + kinds.map(function (k) { return '- ' + k + ' (' + TYPES[k].l + '): ' + (TYPES[k].f.length ? TYPES[k].f.map(function (f) { return f[0] + ' = ' + f[1]; }).join('; ') : 'none'); }).join('\n') + '\n\n' +
+    'Rules:\n1. Use only information present in the source. Never invent details. Use an empty string for anything unknown.\n' +
+    '2. Write descriptive values in Hebrew. Keep proper names, addresses, codes and numbers exactly as in the source.\n' +
+    '3. Today is ' + today + '. The trip is "' + (t.name || '') + '"' + (t.start ? ' (' + t.start + ' to ' + (t.end || '?') + ')' : '') + '; existing day dates: ' + (t.days.map(function (x) { return x.date; }).filter(Boolean).join(', ') || 'none') + '. The user opened the day ' + (d && d.date || 'unknown') + '. If the year is missing, pick the year that fits the trip.\n' +
+    '4. A stay that spans several days (hotel, car rental) is ONE activity on its first date; put the end date, nights or return details in details (for a car also fill pickup and dropoff). "date" is the first date.\n' +
+    '5. If the source holds several separate activities, return only the main one and say so in notes.\n' +
+    '6. In notes, mention anything uncertain, missing, or inconsistent in the source. Keep it short.';
+}
+function cleanActivity(t, r) {
+  var a = (r && r.activity) || {}, o = {}, kinds = typesFor(t);
+  var type = kinds.indexOf(a.type) >= 0 ? a.type : 'other';
+  var keys = BASE_FIELDS.concat((TYPES[type].f || []).map(function (f) { return f[0]; }));
+  keys.forEach(function (k) { if (a[k] != null && a[k] !== '') o[k] = String(a[k]).trim(); });
+  o.type = type;
+  if (!STATUS[o.status]) o.status = 'planned';
+  if (o.pay && PAY.indexOf(o.pay) < 0) delete o.pay;
+  ['start', 'end'].concat((TYPES[type].f || []).filter(function (f) { return f[2] === 'time'; }).map(function (f) { return f[0]; })).forEach(function (k) { if (o[k] && !/^([01]\d|2[0-3]):[0-5]\d$/.test(o[k])) delete o[k]; });
+  o.name = o.name || 'פעילות חדשה';
+  return o;
+}
+
 /* ---------- Screens ---------- */
 function bar(title, back, extra) {
   return '<header class="bar">' +
@@ -369,6 +499,15 @@ function linkKv(label, url) {
   return '<div class="kv"><b>' + esc(label) + '</b><span><a href="' + esc(href) + '" target="_blank" rel="noopener">' + esc(url) + '</a></span></div>';
 }
 
+function renderAiAct() {
+  var t = trip(V.tripId), d = day(t, V.dayId);
+  return bar('פעילות עם AI', true) + '<main class="wrap"><div class="card">' +
+    '<p class="sub" style="margin-top:0">הדבק טקסט (למשל אישור הזמנה) או כתוב הוראה חופשית, ו/או צרף קובץ. ה-AI ימלא טופס פעילות, ואתה בודק ושומר.<br>למשל: "השכרת רכב מ-1/1/2027 עד 15/1/2027, פורד פוקוס, הרץ בטוקיו".</p>' +
+    '<div class="field"><label for="ai-in">טקסט או הוראה</label><textarea id="ai-in" data-nobind="1" style="min-height:9rem"></textarea></div>' +
+    '<div class="field"><label for="ai-file">קובץ (Word, PDF, תמונה או טקסט)</label><input id="ai-file" type="file"></div>' +
+    '<div class="btns"><button class="btn primary grow" data-act="ai-run">יצירת פעילות</button></div><p class="sub" id="ai-run-msg" role="status"></p>' +
+    '<p class="sub">הטקסט והקובץ נשלחים לספק ה-AI שהגדרת (' + esc((PROVIDERS[CFG.provider] || {}).name || '') + ') ומחויבים בחשבון שלך. היום הנוכחי: ' + esc(d ? fmtShort(d.date) : '') + '.</p></div></main>';
+}
 /* Home */
 function renderHome() {
   var h = bar('לטיול יצאנו', false) + '<main class="wrap">';
@@ -457,6 +596,7 @@ function renderDay() {
       '<div class="sub">' + esc((TYPES[a.type] || TYPES.other).l) + (a.location ? ' · ' + esc(a.location) : '') + '</div></div>' +
       '<span class="pill ' + (a.status === 'booked' ? 'booked' : a.status === 'done' ? 'done' : '') + '">' + STATUS[a.status || 'planned'] + '</span></div></button>';
   }).join('') + '</div>';
+  if (aiReady()) h += '<button class="btn fab ai" data-act="ai-act">✦ פעילות עם AI</button>';
   h += '<button class="btn primary fab" data-act="new-act">' + plus() + ' פעילות חדשה</button></main>';
   return h;
 }
@@ -465,7 +605,7 @@ function renderDay() {
 function renderActForm() {
   var t = trip(V.tripId), a = V.draft, def = TYPES[a.type] || TYPES.other;
   var typeOpts = typesFor(t).map(function (k) { return [k, TYPES[k].l]; });
-  var h = bar(V.isNew ? 'פעילות חדשה' : 'עריכת פעילות', true) + '<main class="wrap"><div id="form">';
+  var h = bar(V.isNew ? 'פעילות חדשה' : 'עריכת פעילות', true) + '<main class="wrap">' + (V.aiNote ? '<div class="card" style="margin-bottom:.75rem"><p class="sub" style="margin:0"><b>נוצר על ידי AI. בדוק את הפרטים לפני שמירה.</b>' + (V.aiNote === true ? '' : '<br>' + esc(V.aiNote)) + '</p></div>' : '') + '<div id="form">';
   h += fieldHtml(['name', 'שם הפעילות'], a.name) + fieldHtml(['type', 'סוג פעילות', 'select', typeOpts], a.type);
   h += '<div class="field-grid">' + fieldHtml(['start', 'שעת התחלה', 'time'], a.start) + fieldHtml(['end', 'שעת סיום', 'time'], a.end) + '</div>';
   h += fieldHtml(['location', 'מיקום / כתובת'], a.location) + fieldHtml(['status', 'סטטוס', 'select', [['planned', STATUS.planned], ['booked', STATUS.booked], ['done', STATUS.done]]], a.status);
@@ -536,7 +676,7 @@ function confirmBox(text, ok) {
 /* ---------- Render ---------- */
 var stack = [];
 function render() {
-  var fn = { home: renderHome, trip: renderTrip, tripForm: renderTripForm, day: renderDay, dayForm: renderDayForm, act: renderAct, actForm: renderActForm, settings: renderSettings, welcome: renderWelcome }[V.s];
+  var fn = { home: renderHome, trip: renderTrip, tripForm: renderTripForm, day: renderDay, dayForm: renderDayForm, act: renderAct, actForm: renderActForm, settings: renderSettings, welcome: renderWelcome, aiAct: renderAiAct }[V.s];
   document.getElementById('app').innerHTML = fn();
   if (FORMS[V.s] && V.snap === undefined) V.snap = JSON.stringify(collect());
   syncHistory();
@@ -588,9 +728,31 @@ function sanitize() {
 }
 
 /* ---------- Actions ---------- */
-var pendingImport = null;
+var pendingImport = null, aiFile = null;
 var A = {
   'back': requestBack,
+  'ai-act': function () { go({ s: 'aiAct', tripId: V.tripId, dayId: V.dayId }); },
+  'ai-run': function () {
+    var t = trip(V.tripId), d = day(t, V.dayId), msg = document.getElementById('ai-run-msg'), txt = document.getElementById('ai-in').value.trim();
+    if (!txt && !aiFile) { msg.textContent = 'כתוב הוראה או צרף קובץ.'; return; }
+    var btn = document.querySelector('[data-act="ai-run"]'); btn.disabled = true; msg.textContent = 'ה-AI עובד...';
+    (aiFile ? readAttachment(aiFile) : Promise.resolve(null)).then(function (att) {
+      var parts = [];
+      if (att && att.kind !== 'text') parts.push(att);
+      parts.push({ kind: 'text', text: (att && att.kind === 'text' ? 'Document content:\n-----\n' + att.text + '\n-----\n\n' : '') + (txt ? 'User text/instruction:\n' + txt : 'Extract the activity from the attached document.') });
+      return aiCall(activityPrompt(t, d), parts, 3000);
+    }).then(function (reply) {
+      var r = parseJsonReply(reply), draft = cleanActivity(t, r), target = d, note = r.notes ? String(r.notes) : '';
+      if (r.date && /^\d{4}-\d{2}-\d{2}$/.test(r.date)) {
+        var match = t.days.filter(function (x) { return x.date === r.date; })[0];
+        if (match) target = match; else note = (note ? note + ' ' : '') + 'התאריך שזוהה (' + r.date + ') אינו יום בטיול, והפעילות שויכה ליום הנוכחי.';
+      }
+      if (target !== d) note = (note ? note + ' ' : '') + 'שויכה ליום ' + fmtShort(target.date) + '.';
+      aiFile = null;
+      replaceTop({ s: 'actForm', tripId: t.id, dayId: target.id, isNew: true, draft: draft, snap: '__ai__', aiNote: note || true });
+      window.scrollTo(0, 0);
+    }).catch(function (e) { msg.textContent = e.message || 'שגיאה'; btn.disabled = false; });
+  },
   'dir-pick': function () {
     window.showDirectoryPicker({ mode: 'readwrite', id: 'getaway' }).then(function (h) {
       DIR.h = h; DIR.perm = 'granted'; DIR.msg = ''; written = {};
@@ -755,6 +917,7 @@ document.addEventListener('click', function (e) {
 });
 /* changing the activity type re-renders the form so the type's fields appear */
 document.addEventListener('change', function (e) {
+  if (e.target.id === 'ai-file') { aiFile = (e.target.files && e.target.files[0]) || null; return; }
   if (e.target.id === 'ai-provider') { CFG.provider = e.target.value; cfgSave(); render(); return; }
   if (e.target.id === 'ai-key') { CFG.keys[CFG.provider] = e.target.value.trim(); cfgSave(); return; }
   if (e.target.id === 'ai-model') { CFG.models[CFG.provider] = e.target.value.trim(); cfgSave(); return; }
