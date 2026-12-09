@@ -398,14 +398,20 @@ function docxToText(buf) {
     return xmlText(doc);
   });
 }
+function chkText(t) {
+  if (t.length > 1500000) throw new Error('הטקסט במסמך ארוך מדי (' + Math.round(t.length / 1000) + ' אלף תווים, המקסימום כ-1,500 אלף). חלק את המסמך לשניים.');
+  return { kind: 'text', text: t };
+}
 /* returns Promise<{kind:'text',text} | {kind:'pdf'|'image', b64, mime}> */
 function readAttachment(f) {
-  if (f.size > 12 * 1024 * 1024) return Promise.reject(new Error('הקובץ גדול מדי (מעל 12MB).'));
-  var n = f.name.toLowerCase();
-  if (/\.docx$/.test(n)) return f.arrayBuffer().then(docxToText).then(function (t) { return { kind: 'text', text: t }; });
+  var n = f.name.toLowerCase(), isDocx = /\.docx$/.test(n), isTxt = /\.(txt|csv|json|md|html?|eml)$/.test(n) || /^text\//.test(f.type);
+  /* docx/text: only the text is sent, so file size (e.g. pasted images) does not matter; PDF/images are sent whole */
+  if (!isDocx && !isTxt && f.size > 12 * 1024 * 1024) return Promise.reject(new Error('הקובץ גדול מדי (מעל 12MB). ל-PDF ותמונות יש מגבלה כזו.'));
+  if (f.size > 150 * 1024 * 1024) return Promise.reject(new Error('הקובץ גדול מדי (מעל 150MB).'));
+  if (isDocx) return f.arrayBuffer().then(docxToText).then(function (t) { return chkText(t); });
   if (/\.pdf$/.test(n) || f.type === 'application/pdf') return f.arrayBuffer().then(function (b) { return { kind: 'pdf', b64: b64(b), mime: 'application/pdf' }; });
   if (/^image\//.test(f.type) || /\.(png|jpe?g|webp|gif)$/.test(n)) return f.arrayBuffer().then(function (b) { return { kind: 'image', b64: b64(b), mime: f.type || 'image/jpeg' }; });
-  if (/\.(txt|csv|json|md|html?|eml)$/.test(n) || /^text\//.test(f.type)) return f.text().then(function (t) { return { kind: 'text', text: t }; });
+  if (isTxt) return f.text().then(chkText);
   return Promise.reject(new Error('סוג הקובץ לא נתמך. נתמכים: Word (docx), PDF, תמונה וטקסט.'));
 }
 function apiErr(r, body) {
@@ -953,7 +959,7 @@ function renderSettings() {
     '<div class="field"><label for="add-file">טעינה מקובץ (JSON או טקסט)</label><input id="add-file" type="file"></div>' +
     '<div class="field"><label for="add-text">או הדבקת טקסט הטיול</label><textarea id="add-text" class="mono" data-nobind="1"></textarea></div>' +
     '<div class="btns"><button class="btn primary" data-act="add-trip-text">הוספת טיול מהטקסט</button></div><p class="sub" id="add-msg" role="status"></p></div>';
-  h += '<p class="sub" style="text-align:center">לטיול יצאנו · גרסה 2.3.0</p><h2 class="sec">גיבוי</h2><div class="card"><p class="sub" style="margin-top:0">הנתונים נשמרים בדפדפן הזה בלבד. כדי לגבות או להעביר למכשיר אחר, העתק את הטקסט ושמור אותו, או הדבק גיבוי ולחץ ייבוא.</p>' +
+  h += '<p class="sub" style="text-align:center">לטיול יצאנו · גרסה 2.3.1</p><h2 class="sec">גיבוי</h2><div class="card"><p class="sub" style="margin-top:0">הנתונים נשמרים בדפדפן הזה בלבד. כדי לגבות או להעביר למכשיר אחר, העתק את הטקסט ושמור אותו, או הדבק גיבוי ולחץ ייבוא.</p>' +
     '<div class="field"><label for="backup">נתוני הגיבוי</label><textarea id="backup" class="mono" data-nobind="1">' + esc(JSON.stringify(S)) + '</textarea></div>' +
     '<div class="btns"><button class="btn" data-act="copy-backup">העתקה</button><button class="btn danger" data-act="import-backup">ייבוא מהטקסט (מחליף הכל)</button></div><p class="sub" id="backup-msg" role="status"></p></div>';
   return h + '</main>';
