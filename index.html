@@ -43,6 +43,7 @@ a{color:var(--accent)}
 .bar h1{flex:1;margin:0;font-size:1.1rem;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .icon-btn{border:0;background:transparent;min-width:44px;min-height:44px;border-radius:12px;cursor:pointer;display:grid;place-items:center;color:var(--ink)}
 .icon-btn:hover{background:var(--accent-soft)}
+.icon-btn.save{color:var(--accent)}
 .wrap{max-width:760px;margin:0 auto;padding:1rem 1rem calc(6rem + env(safe-area-inset-bottom))}
 .stack{display:flex;flex-direction:column;gap:.75rem}
 
@@ -492,6 +493,8 @@ var GSCOPE = 'https://www.googleapis.com/auth/drive.file';
 var DEFAULT_GCLIENT = '1093276110628-1a27h7lhduuq7l7evsa2tafrvq6j58f8.apps.googleusercontent.com';
 var GT = { token: '', exp: 0 }, DRV = { busy: false, msg: '' }, gsiP = null, pendingSync = null;
 function gclient() { return CFG.gclient || DEFAULT_GCLIENT; }
+function deviceKind() { return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ? 'phone' : 'computer'; }
+function deviceName(k) { return k === 'phone' ? 'הטלפון' : 'המחשב'; }
 function fmtTs(ts) { if (!ts) return '—'; var d = new Date(ts); return ('0' + d.getDate()).slice(-2) + '/' + ('0' + (d.getMonth() + 1)).slice(-2) + ' ' + hhmm(ts); }
 function loadGsi() {
   if (window.google && google.accounts && google.accounts.oauth2) return Promise.resolve();
@@ -544,12 +547,12 @@ function listRemote(tok) {
   var q = encodeURIComponent("name='trip.json' and trashed=false");
   return dFetch('/drive/v3/files?q=' + q + '&fields=files(id,parents,appProperties)&pageSize=1000', {}, tok).then(function (j) {
     return (j.files || []).filter(function (f) { return f.appProperties && f.appProperties.tripId; }).map(function (f) {
-      return { fileId: f.id, folderId: (f.parents || [])[0], tripId: f.appProperties.tripId, updated: Number(f.appProperties.updated) || 0 };
+      return { fileId: f.id, folderId: (f.parents || [])[0], tripId: f.appProperties.tripId, updated: Number(f.appProperties.updated) || 0, device: f.appProperties.device || '' };
     });
   });
 }
 function upload(tok, t, r) {
-  var props = { tripId: t.id, updated: String(t.updated) }, body = JSON.stringify(t, null, 2);
+  var props = { tripId: t.id, updated: String(t.updated), device: deviceKind() }, body = JSON.stringify(t, null, 2);
   function setBase(fileId, folderId) { CFG.drive.map[t.id] = { fileId: fileId, folderId: folderId, local: t.updated, remote: t.updated }; cfgSave(); }
   if (r) {
     var m = multipart({ appProperties: props }, body);
@@ -618,9 +621,11 @@ function driveSync() {
   }).catch(function (e) { DRV.msg = e.message || 'הסנכרון נכשל.'; }).then(function () { if (!pendingSync) DRV.busy = false; refreshDrive(); });
 }
 function askConflict() {
-  var c = pendingSync.plan.conflict[0];
-  showModal('<h3>קונפליקט בטיול "' + esc(c.t.name) + '"</h3><p>הטיול שונה גם במכשיר הזה וגם ב-Drive מאז הסנכרון האחרון.<br>במכשיר: ' + fmtTs(c.t.updated) + '<br>ב-Drive: ' + fmtTs(c.r.updated) + '<br>הגרסה שלא תיבחר תידרס (ב-Drive נשמרת היסטוריית גרסאות של הקובץ).</p>' +
-    '<div class="btns" style="flex-direction:column"><button class="btn primary" data-act="drive-keep-local">שמור את גרסת המכשיר</button><button class="btn" data-act="drive-keep-remote">טען את גרסת Drive</button><button class="btn" data-act="drive-skip">דלג על הטיול הזה</button></div>');
+  var c = pendingSync.plan.conflict[0], mine = deviceKind(), other = c.r.device || (mine === 'phone' ? 'computer' : 'phone');
+  var same = other === mine, lname = same ? 'המכשיר הזה' : deviceName(mine), rname = same ? 'המכשיר האחר' : deviceName(other);
+  showModal('<h3>קונפליקט בטיול "' + esc(c.t.name) + '"</h3><p>הטיול שונה בשני המקומות מאז הסנכרון האחרון. בחר איזו גרסה להשאיר, והאחרת תידרס (ב-Drive נשמרת היסטוריית גרסאות של הקובץ).<br>' +
+    'מ' + esc(lname) + ': עודכן ב-' + fmtTs(c.t.updated) + '<br>מ' + esc(rname) + ': עודכן ב-' + fmtTs(c.r.updated) + '</p>' +
+    '<div class="btns" style="flex-direction:column"><button class="btn primary" data-act="drive-keep-local">טען את הגרסה האחרונה מ' + esc(lname) + '</button><button class="btn" data-act="drive-keep-remote">טען את הגרסה האחרונה מ' + esc(rname) + '</button><button class="btn" data-act="drive-skip">דלג על הטיול הזה</button></div>');
 }
 function resolveConflict(how) {
   var ps = pendingSync; if (!ps) return;
@@ -643,6 +648,12 @@ function refreshDrive() {
 }
 
 /* ---------- Screens ---------- */
+function xIcon() { return '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>'; }
+function checkIcon() { return '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>'; }
+function formBar(title, saveAct) {
+  return '<header class="bar"><button class="icon-btn" data-act="back" aria-label="ביטול">' + xIcon() + '</button><h1>' + esc(title) + '</h1>' +
+    '<button class="icon-btn save" data-act="' + saveAct + '" aria-label="שמירה">' + checkIcon() + '</button></header>';
+}
 function bar(title, back, extra) {
   return '<header class="bar">' +
     (back ? '<button class="icon-btn" data-act="back" aria-label="חזרה">' + chevron() + '</button>' : '') +
@@ -694,11 +705,11 @@ var TRIP_FIELDS = [
 ];
 function renderTripForm() {
   var d = V.draft;
-  var h = bar(V.isNew ? 'טיול חדש' : 'עריכת טיול', true) + '<main class="wrap"><div id="form">';
+  var h = formBar(V.isNew ? 'טיול חדש' : 'עריכת טיול', 'save-trip') + '<main class="wrap"><div id="form">';
   h += fieldHtml(TRIP_FIELDS[0], d.name) + fieldHtml(TRIP_FIELDS[1], d.mode);
   h += '<div class="field-grid">' + fieldHtml(TRIP_FIELDS[2], d.start) + fieldHtml(TRIP_FIELDS[3], d.end) + '</div>';
   h += fieldHtml(TRIP_FIELDS[4], d.desc) + fieldHtml(TRIP_FIELDS[5], d.prompt) + fieldHtml(TRIP_FIELDS[6], d.notes);
-  h += '</div><div class="btns"><button class="btn primary grow" data-act="save-trip">שמירה</button><button class="btn" data-act="back">ביטול</button></div>';
+  h += '</div>';
   if (!V.isNew) h += '<h2 class="sec">אזור מסוכן</h2><button class="btn danger" data-act="del-trip">מחיקת הטיול</button>';
   return h + '</main>';
 }
@@ -731,14 +742,14 @@ function pencil() { return '<svg width="20" height="20" viewBox="0 0 24 24" fill
 /* Day form */
 function renderDayForm() {
   var t = trip(V.tripId), d = V.draft, ab = t.mode !== 'domestic';
-  var h = bar(V.isNew ? 'יום חדש' : 'עריכת יום', true) + '<main class="wrap"><div id="form">';
+  var h = formBar(V.isNew ? 'יום חדש' : 'עריכת יום', 'save-day') + '<main class="wrap"><div id="form">';
   h += fieldHtml(['date', 'תאריך', 'date'], d.date) + fieldHtml(['title', 'כותרת / מקום היום'], d.title);
   if (ab) h += fieldHtml(['lodging', 'לינה ללילה'], d.lodging);
   h += fieldHtml(['summary', 'תיאור כללי ולו"ז מקוצר', 'area'], d.summary) +
     fieldHtml(['important', 'חשוב לדעת היום', 'area'], d.important) +
     fieldHtml(['tomorrow', 'מטלות והכנות למחר', 'area'], d.tomorrow) +
     fieldHtml(['blog', 'בלוג / הערות', 'area'], d.blog);
-  h += '</div><div class="btns"><button class="btn primary grow" data-act="save-day">שמירה</button><button class="btn" data-act="back">ביטול</button></div>';
+  h += '</div>';
   if (!V.isNew) h += '<h2 class="sec">אזור מסוכן</h2><button class="btn danger" data-act="del-day">מחיקת היום</button>';
   return h + '</main>';
 }
@@ -766,7 +777,7 @@ function renderDay() {
 function renderActForm() {
   var t = trip(V.tripId), a = V.draft, def = TYPES[a.type] || TYPES.other;
   var typeOpts = typesFor(t).map(function (k) { return [k, TYPES[k].l]; });
-  var h = bar(V.isNew ? 'פעילות חדשה' : 'עריכת פעילות', true) + '<main class="wrap">' + (V.aiNote ? '<div class="card" style="margin-bottom:.75rem"><p class="sub" style="margin:0"><b>נוצר על ידי AI. בדוק את הפרטים לפני שמירה.</b>' + (V.aiNote === true ? '' : '<br>' + esc(V.aiNote)) + '</p></div>' : '') + '<div id="form">';
+  var h = formBar(V.isNew ? 'פעילות חדשה' : 'עריכת פעילות', 'save-act') + '<main class="wrap">' + (V.aiNote ? '<div class="card" style="margin-bottom:.75rem"><p class="sub" style="margin:0"><b>נוצר על ידי AI. בדוק את הפרטים לפני שמירה.</b>' + (V.aiNote === true ? '' : '<br>' + esc(V.aiNote)) + '</p></div>' : '') + '<div id="form">';
   h += fieldHtml(['name', 'שם הפעילות'], a.name) + fieldHtml(['type', 'סוג פעילות', 'select', typeOpts], a.type);
   h += '<div class="field-grid">' + fieldHtml(['start', 'שעת התחלה', 'time'], a.start) + fieldHtml(['end', 'שעת סיום', 'time'], a.end) + '</div>';
   h += fieldHtml(['location', 'מיקום / כתובת'], a.location) + fieldHtml(['status', 'סטטוס', 'select', [['planned', STATUS.planned], ['booked', STATUS.booked], ['done', STATUS.done]]], a.status);
@@ -780,7 +791,7 @@ function renderActForm() {
     fieldHtml(['cost', 'עלות (למשל: 50 ש"ח לאדם)'], a.cost) + fieldHtml(['booking', 'מספר הזמנה'], a.booking) + fieldHtml(['secret', 'קוד סודי'], a.secret) +
     fieldHtml(['pay', 'סטטוס תשלום', 'select', PAY], a.pay) + fieldHtml(['cancel', 'תנאי ביטול', 'area'], a.cancel) +
     fieldHtml(['blogA', 'בלוג / הערות', 'area'], a.blogA);
-  h += '</div><div class="btns"><button class="btn primary grow" data-act="save-act">שמירה</button><button class="btn" data-act="back">ביטול</button></div>';
+  h += '</div>';
   return h + '</main>';
 }
 
@@ -820,7 +831,7 @@ function renderSettings() {
     '<div class="field"><label for="add-file">טעינה מקובץ (JSON או טקסט)</label><input id="add-file" type="file"></div>' +
     '<div class="field"><label for="add-text">או הדבקת טקסט הטיול</label><textarea id="add-text" class="mono" data-nobind="1"></textarea></div>' +
     '<div class="btns"><button class="btn primary" data-act="add-trip-text">הוספת טיול מהטקסט</button></div><p class="sub" id="add-msg" role="status"></p></div>';
-  h += '<p class="sub" style="text-align:center">לטיול יצאנו · גרסה 2.1.0</p><h2 class="sec">גיבוי</h2><div class="card"><p class="sub" style="margin-top:0">הנתונים נשמרים בדפדפן הזה בלבד. כדי לגבות או להעביר למכשיר אחר, העתק את הטקסט ושמור אותו, או הדבק גיבוי ולחץ ייבוא.</p>' +
+  h += '<p class="sub" style="text-align:center">לטיול יצאנו · גרסה 2.2.0</p><h2 class="sec">גיבוי</h2><div class="card"><p class="sub" style="margin-top:0">הנתונים נשמרים בדפדפן הזה בלבד. כדי לגבות או להעביר למכשיר אחר, העתק את הטקסט ושמור אותו, או הדבק גיבוי ולחץ ייבוא.</p>' +
     '<div class="field"><label for="backup">נתוני הגיבוי</label><textarea id="backup" class="mono" data-nobind="1">' + esc(JSON.stringify(S)) + '</textarea></div>' +
     '<div class="btns"><button class="btn" data-act="copy-backup">העתקה</button><button class="btn danger" data-act="import-backup">ייבוא מהטקסט (מחליף הכל)</button></div><p class="sub" id="backup-msg" role="status"></p></div>';
   return h + '</main>';
